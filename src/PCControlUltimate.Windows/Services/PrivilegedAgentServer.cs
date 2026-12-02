@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -39,7 +40,20 @@ public class PrivilegedAgentServer : IDisposable
     private readonly SemaphoreSlim _requestSlots = new(32, 32);
     private readonly ConcurrentQueue<DateTime> _requestTimestamps = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _usedNonces = new(StringComparer.Ordinal);
+    private sealed class DesktopGoogleAuthSession
+    {
+        public string State { get; init; } = string.Empty;
+        public DateTimeOffset ExpiresAtUtc { get; init; }
+        public bool Completed { get; set; }
+        public string? IdToken { get; set; }
+        public string? AccessToken { get; set; }
+        public string? Email { get; set; }
+        public string? DisplayName { get; set; }
+        public string? PhotoUrl { get; set; }
+    }
+
     private readonly ConcurrentQueue<string> _recentAuditEvents = new();
+    private readonly ConcurrentDictionary<string, DesktopGoogleAuthSession> _googleAuthSessions = new(StringComparer.Ordinal);
     private readonly object _lifecycleLock = new();
     private readonly object _rateLimitLock = new();
     private CancellationTokenSource? _cts;
@@ -74,6 +88,16 @@ public class PrivilegedAgentServer : IDisposable
         "http://localhost:52194",
         "http://127.0.0.1:52194",
         "https://app.pccontrol.local"
+    };
+
+    private const string DefaultDesktopAuthBridgeBaseUrl = "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app";
+
+    private static readonly string[] AllowedOAuthCallbackOrigins = new[]
+    {
+        "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
     };
 
     public PrivilegedAgentServer(int port = DefaultPort) : this(null, port, null)
@@ -183,11 +207,11 @@ public class PrivilegedAgentServer : IDisposable
         TimeSpan requestTimeout = requestPath switch
         {
             "/api/presentmon/capture" => TimeSpan.FromSeconds(135),
-            "/api/software/install" => TimeSpan.FromMinutes(5),
-            "/api/debloat/purge" => TimeSpan.FromSeconds(120),
-            "/api/debloat/scan" or "/api/snapshot/create" or "/api/snapshot/restore" or "/api/diagnostics/repair" => TimeSpan.FromSeconds(60),
-            "/api/drivers" or "/api/games/discover" or "/api/network/throughput" => TimeSpan.FromSeconds(45),
-            "/api/network/game-targets" or "/api/network/diagnostics" or "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" => TimeSpan.FromSeconds(30),
+            "/api/software/install" or "/api/software/upgrade" or "/api/software/uninstall" => TimeSpan.FromMinutes(5),
+            "/api/debloat/purge" or "/api/cleaner/purge-extended" or "/api/cleaner/delete-selected" or "/api/disk/analyze" or "/api/disk/duplicates" => TimeSpan.FromSeconds(120),
+            "/api/debloat/scan" or "/api/cleaner/extended-scan" or "/api/cleaner/preview" or "/api/software/upgrades" or "/api/snapshot/create" or "/api/snapshot/restore" or "/api/diagnostics/repair" => TimeSpan.FromSeconds(60),
+            "/api/drivers" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
+            "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" or "/api/processes/monitor" or "/api/startup/list" or "/api/privacy/inspect" => TimeSpan.FromSeconds(30),
             _ => TimeSpan.FromSeconds(15)
         };
 
@@ -440,9 +464,13 @@ public class PrivilegedAgentServer : IDisposable
             string? nonceHeader = req.Headers["X-PCControl-Nonce"];
             string? signatureHeader = req.Headers["X-PCControl-Signature"];
 
+            var path = req.Url?.AbsolutePath.ToLowerInvariant() ?? "";
+
             if (!string.IsNullOrEmpty(origin))
             {
-                bool isOriginAllowed = AllowedOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase));
+                bool isOAuthCallbackRoute = path == "/api/auth/google/complete";
+                bool isOriginAllowed = AllowedOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase)) ||
+                    (isOAuthCallbackRoute && AllowedOAuthCallbackOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase)));
                 if (!isOriginAllowed)
                 {
                     WriteAuditLog("SECURITY_REJECT", $"Unauthorized Origin blocked: {origin}");
@@ -471,7 +499,41 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
-            var path = req.Url?.AbsolutePath.ToLowerInvariant() ?? "";
+            // One-time-state Google OAuth loopback completion endpoint (strictly origin-locked to authorized Firebase bridge origins)
+            if (path == "/api/auth/google/complete" && req.HttpMethod == "POST")
+            {
+                if (string.IsNullOrWhiteSpace(origin) ||
+                    !AllowedOAuthCallbackOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await SendJsonAsync(res, new { success = false, error = "OAUTH_ORIGIN_FORBIDDEN" }, 403);
+                    return;
+                }
+
+                string oauthBody = await ReadBoundedBodyAsync(req, cancellationToken);
+                using var oauthDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(oauthBody) ? "{}" : oauthBody);
+                string state = oauthDoc.RootElement.TryGetProperty("state", out var stateEl) ? (stateEl.GetString() ?? "").Trim() : "";
+
+                PruneExpiredGoogleAuthSessions();
+                if (string.IsNullOrWhiteSpace(state) ||
+                    !_googleAuthSessions.TryGetValue(state, out var session) ||
+                    session.ExpiresAtUtc < DateTimeOffset.UtcNow ||
+                    session.Completed)
+                {
+                    await SendJsonAsync(res, new { success = false, error = "INVALID_OR_EXPIRED_OAUTH_STATE" }, 400);
+                    return;
+                }
+
+                session.IdToken = oauthDoc.RootElement.TryGetProperty("idToken", out var idEl) ? idEl.GetString() : null;
+                session.AccessToken = oauthDoc.RootElement.TryGetProperty("accessToken", out var accEl) ? accEl.GetString() : null;
+                session.Email = oauthDoc.RootElement.TryGetProperty("email", out var emEl) ? emEl.GetString() : null;
+                session.DisplayName = oauthDoc.RootElement.TryGetProperty("displayName", out var dnEl) ? dnEl.GetString() : null;
+                session.PhotoUrl = oauthDoc.RootElement.TryGetProperty("photoURL", out var phEl) ? phEl.GetString() : null;
+                session.Completed = true;
+
+                WriteAuditLog("GOOGLE_AUTH_COMPLETED", $"Loopback Google OAuth handoff completed for {session.Email ?? "account"}.");
+                await SendJsonAsync(res, new { success = true, message = "Autenticação enviada com sucesso para o PC Control Ultimate." });
+                return;
+            }
 
             // Endpoint: GET /api/status (Reports real authentication and DPAPI/ACL state without exposing sensitive tokens)
             if (path == "/api/status" && req.HttpMethod == "GET")
@@ -817,6 +879,168 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
+            // Kudu-Inspired Read-Only Routes (Blocks A-I)
+            if (path == "/api/cleaner/extended-scan" && req.HttpMethod == "GET")
+            {
+                var categories = await Task.Run(() => SmartCleanerAndDiskAnalyzerService.ScanAllExtendedCategories(cancellationToken: cancellationToken), cancellationToken);
+                await SendJsonAsync(res, new { success = true, categories });
+                return;
+            }
+
+            if (path == "/api/cleaner/preview" && req.HttpMethod == "GET")
+            {
+                string categoryKey = req.QueryString["category"] ?? string.Empty;
+                int maxItems = int.TryParse(req.QueryString["limit"], out int lim) ? lim : 150;
+                var files = await Task.Run(() => SmartCleanerAndDiskAnalyzerService.PreviewCategoryFiles(categoryKey, maxItems), cancellationToken);
+                await SendJsonAsync(res, new { success = true, categoryKey, files });
+                return;
+            }
+
+            if (path == "/api/cleaner/exclusions" && req.HttpMethod == "GET")
+            {
+                await SendJsonAsync(res, new { success = true, exclusions = SmartCleanerAndDiskAnalyzerService.GetExclusions() });
+                return;
+            }
+
+            if (path == "/api/cleaner/receipts" && req.HttpMethod == "GET")
+            {
+                await SendJsonAsync(res, new { success = true, receipts = SmartCleanerAndDiskAnalyzerService.GetCleanupHistory() });
+                return;
+            }
+
+            if (path == "/api/disk/overview" && req.HttpMethod == "GET")
+            {
+                var volumes = SmartCleanerAndDiskAnalyzerService.AnalyzeStorageOverview(recordHistory: true);
+                var history = SmartCleanerAndDiskAnalyzerService.GetDiskUsageHistory();
+                await SendJsonAsync(res, new { success = true, volumes, history });
+                return;
+            }
+
+            if (path == "/api/disk/analyze" && req.HttpMethod == "GET")
+            {
+                string rootPath = req.QueryString["path"] ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                long thresholdMb = long.TryParse(req.QueryString["largeMb"], out long mb) && mb > 0 ? mb : 100;
+                var report = await Task.Run(() => SmartCleanerAndDiskAnalyzerService.AnalyzeDirectorySpace(
+                    rootPath, maxDepth: 4, largeFileThresholdBytes: thresholdMb * 1024L * 1024L, cancellationToken: cancellationToken), cancellationToken);
+                await SendJsonAsync(res, new { success = true, report });
+                return;
+            }
+
+            if (path == "/api/disk/duplicates" && req.HttpMethod == "GET")
+            {
+                string rootPath = req.QueryString["path"] ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                long minMb = long.TryParse(req.QueryString["minMb"], out long mb) && mb > 0 ? mb : 1;
+                var groups = await Task.Run(() => SmartCleanerAndDiskAnalyzerService.FindDuplicateFiles(
+                    rootPath, minSizeBytes: minMb * 1024L * 1024L, cancellationToken: cancellationToken), cancellationToken);
+                await SendJsonAsync(res, new { success = true, rootPath, groups });
+                return;
+            }
+
+            if (path == "/api/disk/smart" && req.HttpMethod == "GET")
+            {
+                var disks = await Task.Run(() => ProcessAndSmartMonitorService.QueryDiskSmartHealth(), cancellationToken);
+                await SendJsonAsync(res, new { success = true, disks });
+                return;
+            }
+
+            if (path == "/api/processes/monitor" && req.HttpMethod == "GET")
+            {
+                int limit = int.TryParse(req.QueryString["limit"], out int lim) ? lim : 35;
+                var processes = await ProcessAndSmartMonitorService.CaptureTopProcessesAsync(limit, cancellationToken);
+                await SendJsonAsync(res, new { success = true, processes, sampledAtUtc = DateTime.UtcNow });
+                return;
+            }
+
+            if (path == "/api/startup/list" && req.HttpMethod == "GET")
+            {
+                var items = await Task.Run(() => StartupManagerService.DiscoverStartupItems(), cancellationToken);
+                await SendJsonAsync(res, new { success = true, items });
+                return;
+            }
+
+            if (path == "/api/privacy/inspect" && req.HttpMethod == "GET")
+            {
+                var settings = await Task.Run(() => PrivacyAndSecurityAuditService.InspectPrivacySettings(), cancellationToken);
+                await SendJsonAsync(res, new { success = true, settings });
+                return;
+            }
+
+            if (path == "/api/security/posture" && req.HttpMethod == "GET")
+            {
+                var report = await PrivacyAndSecurityAuditService.AuditSecurityPostureAsync(cancellationToken);
+                await SendJsonAsync(res, new { success = true, report });
+                return;
+            }
+
+            if (path == "/api/gamemode/status" && req.HttpMethod == "GET")
+            {
+                var session = GameModeSessionService.GetCurrentSession();
+                var candidates = await Task.Run(() => GameModeSessionService.IdentifyNonEssentialBackgroundProcesses(), cancellationToken);
+                await SendJsonAsync(res, new { success = true, session, backgroundCandidates = candidates });
+                return;
+            }
+
+            if (path == "/api/software/installed" && req.HttpMethod == "GET")
+            {
+                var programs = await Task.Run(() => InstalledSoftwareAndUpdatesService.DiscoverInstalledPrograms(), cancellationToken);
+                await SendJsonAsync(res, new { success = true, programs });
+                return;
+            }
+
+            if (path == "/api/software/upgrades" && req.HttpMethod == "GET")
+            {
+                var report = await InstalledSoftwareAndUpdatesService.CheckWingetUpgradesAsync(cancellationToken);
+                await SendJsonAsync(res, new { success = true, report });
+                return;
+            }
+
+            if (path == "/api/history/unified" && req.HttpMethod == "GET")
+            {
+                await SendJsonAsync(res, new
+                {
+                    success = true,
+                    history = UnifiedHistoryAndSchedulerService.GetUnifiedHistory(),
+                    cleanupReceipts = SmartCleanerAndDiskAnalyzerService.GetCleanupHistory()
+                });
+                return;
+            }
+
+            if (path == "/api/scheduler/tasks" && req.HttpMethod == "GET")
+            {
+                await SendJsonAsync(res, new { success = true, tasks = UnifiedHistoryAndSchedulerService.GetScheduledTasks() });
+                return;
+            }
+
+            if (path == "/api/auth/google/poll" && req.HttpMethod == "GET")
+            {
+                PruneExpiredGoogleAuthSessions();
+                string state = (req.QueryString["state"] ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(state) || !_googleAuthSessions.TryGetValue(state, out var session))
+                {
+                    await SendJsonAsync(res, new { status = "expired" });
+                    return;
+                }
+
+                if (!session.Completed)
+                {
+                    await SendJsonAsync(res, new { status = "pending" });
+                    return;
+                }
+
+                // Consume session immediately so credentials are delivered only once
+                _googleAuthSessions.TryRemove(state, out _);
+                await SendJsonAsync(res, new
+                {
+                    status = "completed",
+                    idToken = session.IdToken,
+                    accessToken = session.AccessToken,
+                    email = session.Email,
+                    displayName = session.DisplayName,
+                    photoURL = session.PhotoUrl
+                });
+                return;
+            }
+
             // Mutating Routes Protected by Mutual Exclusion Lock and Cryptographic HMAC-SHA256 Verification
             if (req.HttpMethod == "POST")
             {
@@ -851,6 +1075,50 @@ public class PrivilegedAgentServer : IDisposable
                     }
 
                     using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+
+                    if (path == "/api/auth/google/start")
+                    {
+                        PruneExpiredGoogleAuthSessions();
+                        byte[] stateBytes = new byte[24];
+                        RandomNumberGenerator.Fill(stateBytes);
+                        string state = Convert.ToHexString(stateBytes).ToLowerInvariant();
+
+                        string requestedBase = doc.RootElement.TryGetProperty("authBaseUrl", out var baseEl)
+                            ? (baseEl.GetString() ?? "").Trim().TrimEnd('/')
+                            : string.Empty;
+                        string bridgeBaseUrl = AllowedOAuthCallbackOrigins.FirstOrDefault(o =>
+                            string.Equals(o, requestedBase, StringComparison.OrdinalIgnoreCase))
+                            ?? DefaultDesktopAuthBridgeBaseUrl;
+
+                        _googleAuthSessions[state] = new DesktopGoogleAuthSession
+                        {
+                            State = state,
+                            ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(5),
+                            Completed = false
+                        };
+
+                        string launchUrl = $"{bridgeBaseUrl}/?desktop_auth=1&state={Uri.EscapeDataString(state)}&port={Port}";
+                        bool browserLaunched = false;
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(launchUrl) { UseShellExecute = true });
+                            browserLaunched = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            WriteAuditLog("GOOGLE_AUTH_LAUNCH_WARN", $"Could not auto-launch browser: {ex.Message}");
+                        }
+
+                        WriteAuditLog("GOOGLE_AUTH_STARTED", "Created loopback Google OAuth session.");
+                        await SendJsonAsync(res, new
+                        {
+                            success = true,
+                            state,
+                            launchUrl,
+                            browserLaunched
+                        });
+                        return;
+                    }
 
                     if (path == "/api/software/install")
                     {
@@ -1047,6 +1315,27 @@ public class PrivilegedAgentServer : IDisposable
                         var purgeReport = DiskCleanerEngine.PurgeCategoryWithReport(categoryKey, confirmUpdate);
 
                         WriteAuditLog("DEBLOAT_PURGE", $"Category={categoryKey} FreedBytes={purgeReport.FreedBytes} DeletedFiles={purgeReport.DeletedFilesCount}");
+                        SmartCleanerAndDiskAnalyzerService.RecordReceipt(new CleanupReceipt(
+                            Guid.NewGuid().ToString("N")[..12],
+                            DateTime.UtcNow,
+                            $"Limpeza do sistema ({categoryKey})",
+                            new[] { categoryKey },
+                            purgeReport.FreedBytes,
+                            purgeReport.DeletedFilesCount,
+                            purgeReport.SkippedLockedCount,
+                            0,
+                            purgeReport.SkippedSymlinksCount,
+                            purgeReport.Status,
+                            purgeReport.AffectedItemsLog.Take(30).ToList(),
+                            purgeReport.Warnings ?? Array.Empty<string>(),
+                            purgeReport.Errors
+                        ));
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Cleanup PC",
+                            $"Limpeza de categoria '{categoryKey}'",
+                            purgeReport.Status,
+                            $"{purgeReport.DeletedFilesCount} arquivo(s) removido(s); {purgeReport.FreedBytes} bytes liberados; {purgeReport.SkippedLockedCount} em uso."
+                        );
 
                         await SendJsonAsync(res, new
                         {
@@ -1126,6 +1415,236 @@ public class PrivilegedAgentServer : IDisposable
                             outputLog = repairRes.OutputLog,
                             executedAtUtc = repairRes.ExecutedAtUtc
                         }, repairRes.Success ? 200 : 400);
+                        return;
+                    }
+
+                    // Kudu-Inspired Authenticated Mutation Routes (Blocks A-I)
+                    if (path == "/api/cleaner/purge-extended")
+                    {
+                        string categoryKey = doc.RootElement.TryGetProperty("categoryKey", out var ckEl) ? (ckEl.GetString() ?? "") : "";
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var receipt = SmartCleanerAndDiskAnalyzerService.PurgeExtendedCategory(categoryKey, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Cleanup PC",
+                            $"Limpeza estendida '{categoryKey}'",
+                            receipt.Status,
+                            $"{receipt.DeletedFilesCount} arquivo(s) removido(s); {receipt.FreedBytes} bytes liberados."
+                        );
+                        WriteAuditLog("CLEANER_EXTENDED_PURGE", $"Category={categoryKey} Status={receipt.Status} Freed={receipt.FreedBytes}");
+                        await SendJsonAsync(res, new { success = receipt.Status is "Completed" or "Partial" or "NothingToClean", receipt }, receipt.Status == "Blocked" ? 400 : 200);
+                        return;
+                    }
+
+                    if (path == "/api/cleaner/delete-selected")
+                    {
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var filePaths = doc.RootElement.TryGetProperty("filePaths", out var fpEl) && fpEl.ValueKind == JsonValueKind.Array
+                            ? fpEl.EnumerateArray().Select(e => e.GetString() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
+                            : new List<string>();
+                        var receipt = SmartCleanerAndDiskAnalyzerService.DeleteSelectedFiles(filePaths, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Cleanup PC",
+                            "Exclusão individual de itens pré-visualizados",
+                            receipt.Status,
+                            $"{receipt.DeletedFilesCount} arquivo(s) removido(s); {receipt.FreedBytes} bytes liberados."
+                        );
+                        await SendJsonAsync(res, new { success = receipt.Status is "Completed" or "Partial" or "NothingToClean", receipt }, receipt.Status == "Blocked" ? 400 : 200);
+                        return;
+                    }
+
+                    if (path == "/api/cleaner/exclusions")
+                    {
+                        string action = doc.RootElement.TryGetProperty("action", out var actEl) ? (actEl.GetString() ?? "add") : "add";
+                        string pattern = doc.RootElement.TryGetProperty("pattern", out var patEl) ? (patEl.GetString() ?? "") : "";
+                        if (string.Equals(action, "remove", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var (_, list) = SmartCleanerAndDiskAnalyzerService.RemoveExclusion(pattern);
+                            await SendJsonAsync(res, new { success = true, exclusions = list });
+                        }
+                        else
+                        {
+                            var (ok, list, err) = SmartCleanerAndDiskAnalyzerService.AddExclusion(pattern);
+                            await SendJsonAsync(res, new { success = ok, exclusions = list, error = err }, ok ? 200 : 400);
+                        }
+                        return;
+                    }
+
+                    if (path == "/api/disk/delete-empty-folders")
+                    {
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var folders = doc.RootElement.TryGetProperty("folderPaths", out var fpEl) && fpEl.ValueKind == JsonValueKind.Array
+                            ? fpEl.EnumerateArray().Select(e => e.GetString() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
+                            : new List<string>();
+                        var (ok, deletedCount, errors) = SmartCleanerAndDiskAnalyzerService.DeleteEmptyFolders(folders, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Análise de Disco",
+                            "Remoção de pastas vazias",
+                            ok ? "Sucesso" : "Falha",
+                            $"{deletedCount} pasta(s) vazia(s) removida(s)."
+                        );
+                        await SendJsonAsync(res, new { success = ok, deletedCount, errors }, ok ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/processes/terminate")
+                    {
+                        int pid = doc.RootElement.TryGetProperty("processId", out var pidEl) && pidEl.TryGetInt32(out int p) ? p : -1;
+                        string name = doc.RootElement.TryGetProperty("processName", out var pnEl) ? (pnEl.GetString() ?? "") : "";
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var term = ProcessAndSmartMonitorService.TerminateNonEssentialProcess(pid, name, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Monitor de Processos",
+                            $"Encerrar processo '{name}' (PID {pid})",
+                            term.Success ? "Sucesso" : "Bloqueado/Falha",
+                            term.Message
+                        );
+                        await SendJsonAsync(res, term, term.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/startup/disable" || path == "/api/startup/restore")
+                    {
+                        string itemId = doc.RootElement.TryGetProperty("itemId", out var idEl) ? (idEl.GetString() ?? "") : "";
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var result = path == "/api/startup/disable"
+                            ? StartupManagerService.DisableStartupItem(itemId, confirmed)
+                            : StartupManagerService.RestoreStartupItem(itemId, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Inicialização",
+                            $"{result.Action} '{itemId}'",
+                            result.Success ? "Sucesso" : "Falha",
+                            result.Message,
+                            canUndo: path == "/api/startup/disable" && result.Success,
+                            undoReferenceType: "startup",
+                            undoReferenceId: itemId
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/privacy/apply" || path == "/api/privacy/restore")
+                    {
+                        string settingId = doc.RootElement.TryGetProperty("settingId", out var sidEl) ? (sidEl.GetString() ?? "") : "";
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var result = path == "/api/privacy/apply"
+                            ? PrivacyAndSecurityAuditService.ApplyPrivacySetting(settingId, confirmed)
+                            : PrivacyAndSecurityAuditService.RestorePrivacySetting(settingId, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Privacidade",
+                            $"{result.Action} '{settingId}'",
+                            result.Success ? "Sucesso" : "Falha",
+                            result.Message,
+                            canUndo: path == "/api/privacy/apply" && result.Success,
+                            undoReferenceType: "privacy",
+                            undoReferenceId: settingId
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/gamemode/activate")
+                    {
+                        string gameTitle = doc.RootElement.TryGetProperty("gameTitle", out var gtEl) ? (gtEl.GetString() ?? "") : "";
+                        bool highPerf = doc.RootElement.TryGetProperty("switchPowerPlan", out var hpEl) && hpEl.ValueKind == JsonValueKind.True;
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var result = GameModeSessionService.ActivateGameMode(gameTitle, highPerf, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Modo de Jogo",
+                            $"Ativar Modo de Jogo ({gameTitle})",
+                            result.Success ? "Sucesso" : "Falha",
+                            result.Message,
+                            canUndo: result.Success,
+                            undoReferenceType: "gamemode",
+                            undoReferenceId: result.Session.SessionId
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/gamemode/deactivate")
+                    {
+                        var result = GameModeSessionService.DeactivateAndRestoreGameMode();
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Modo de Jogo",
+                            "Encerrar Modo de Jogo e restaurar estado anterior",
+                            result.Success ? "Revertido" : "Falha",
+                            result.Message
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/software/upgrade")
+                    {
+                        string packageId = doc.RootElement.TryGetProperty("packageId", out var pidEl) ? (pidEl.GetString() ?? "") : "";
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var result = await InstalledSoftwareAndUpdatesService.UpgradeWingetPackageAsync(packageId, confirmed, cancellationToken);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Software Hub",
+                            $"Atualizar pacote '{packageId}' via WinGet",
+                            result.Success ? "Sucesso" : "Falha",
+                            result.Message
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/software/uninstall")
+                    {
+                        string programId = doc.RootElement.TryGetProperty("programId", out var pidEl) ? (pidEl.GetString() ?? "") : "";
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var result = await InstalledSoftwareAndUpdatesService.UninstallProgramByRegistryIdAsync(programId, confirmed, cancellationToken);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Software Hub",
+                            $"Desinstalar programa '{programId}'",
+                            result.Success ? "Sucesso" : "Falha",
+                            result.Message
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/scheduler/save")
+                    {
+                        string? taskId = doc.RootElement.TryGetProperty("taskId", out var tidEl) ? tidEl.GetString() : null;
+                        string name = doc.RootElement.TryGetProperty("name", out var nmEl) ? (nmEl.GetString() ?? "") : "";
+                        string taskType = doc.RootElement.TryGetProperty("taskType", out var ttEl) ? (ttEl.GetString() ?? "") : "";
+                        string frequency = doc.RootElement.TryGetProperty("frequency", out var frEl) ? (frEl.GetString() ?? "Weekly") : "Weekly";
+                        string timeOfDay = doc.RootElement.TryGetProperty("timeOfDay", out var toEl) ? (toEl.GetString() ?? "03:00") : "03:00";
+                        bool onlyIdle = doc.RootElement.TryGetProperty("onlyWhenIdle", out var oiEl) && oiEl.ValueKind == JsonValueKind.True;
+                        bool onlyAc = doc.RootElement.TryGetProperty("onlyOnAcPower", out var oaEl) && oaEl.ValueKind == JsonValueKind.True;
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var ucEl) && ucEl.ValueKind == JsonValueKind.True;
+                        var result = UnifiedHistoryAndSchedulerService.CreateOrUpdateSchedule(taskId, name, taskType, frequency, timeOfDay, onlyIdle, onlyAc, confirmed);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Agendador",
+                            $"Salvar tarefa '{name}' ({taskType})",
+                            result.Success ? "Sucesso" : "Bloqueado",
+                            result.Message
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/scheduler/pause")
+                    {
+                        string taskId = doc.RootElement.TryGetProperty("taskId", out var tidEl) ? (tidEl.GetString() ?? "") : "";
+                        bool paused = doc.RootElement.TryGetProperty("paused", out var pEl) && pEl.ValueKind == JsonValueKind.True;
+                        var result = UnifiedHistoryAndSchedulerService.SetTaskPaused(taskId, paused);
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
+                        return;
+                    }
+
+                    if (path == "/api/scheduler/delete")
+                    {
+                        string taskId = doc.RootElement.TryGetProperty("taskId", out var tidEl) ? (tidEl.GetString() ?? "") : "";
+                        var result = UnifiedHistoryAndSchedulerService.DeleteScheduledTask(taskId);
+                        UnifiedHistoryAndSchedulerService.RecordHistoryEntry(
+                            "Agendador",
+                            $"Cancelar tarefa '{taskId}'",
+                            result.Success ? "Sucesso" : "Falha",
+                            result.Message
+                        );
+                        await SendJsonAsync(res, result, result.Success ? 200 : 400);
                         return;
                     }
                 }
@@ -1249,6 +1768,18 @@ public class PrivilegedAgentServer : IDisposable
             File.AppendAllText(AuditLogFilePath, line + Environment.NewLine, Encoding.UTF8);
         }
         catch { }
+    }
+
+    private void PruneExpiredGoogleAuthSessions()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (var kv in _googleAuthSessions)
+        {
+            if (kv.Value.ExpiresAtUtc < now)
+            {
+                _googleAuthSessions.TryRemove(kv.Key, out _);
+            }
+        }
     }
 
     private static async Task SendJsonAsync(HttpListenerResponse res, object data, int statusCode = 200)

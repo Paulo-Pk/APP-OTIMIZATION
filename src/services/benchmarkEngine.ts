@@ -6,6 +6,83 @@ export interface BenchmarkProgress {
   details?: string;
 }
 
+export interface BrowserHardwareSummary {
+  cpuLabel: string | null;
+  cpuThreads: number;
+  gpuLabel: string | null;
+  gpuVendor: string | null;
+  ramHintGB: number | null;
+}
+
+export function cleanWebGlRendererName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  // Example: "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+  const angleMatch = trimmed.match(/^ANGLE\s*\(([^,]+),\s*([^,()]+)/i);
+  if (angleMatch) {
+    const cleanedModel = angleMatch[2]
+      .replace(/\s*(Direct3D11|Direct3D9|OpenGL|Vulkan|D3D11|vs_\d+_\d+|ps_\d+_\d+).*$/i, '')
+      .replace(/\s*\(0x[0-9a-f]+\)/gi, '')
+      .trim();
+    if (cleanedModel) return cleanedModel;
+  }
+  return trimmed
+    .replace(/\s*(Direct3D11|Direct3D9|vs_\d+_\d+|ps_\d+_\d+).*$/i, '')
+    .trim();
+}
+
+export function detectBrowserHardwareSummary(): BrowserHardwareSummary {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return { cpuLabel: null, cpuThreads: 0, gpuLabel: null, gpuVendor: null, ramHintGB: null };
+  }
+
+  const cpuThreads = typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0
+    ? navigator.hardwareConcurrency
+    : 0;
+  const cpuLabel = cpuThreads > 0 ? `Processador x64 (${cpuThreads} threads lógicos)` : null;
+
+  const navAny = navigator as Navigator & { deviceMemory?: number };
+  const ramHintGB = typeof navAny.deviceMemory === 'number' && navAny.deviceMemory > 0
+    ? navAny.deviceMemory
+    : null;
+
+  let gpuLabel: string | null = null;
+  let gpuVendor: string | null = null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    const gl =
+      (canvas.getContext('webgl2') as WebGL2RenderingContext | null) ||
+      (canvas.getContext('webgl') as WebGLRenderingContext | null);
+    if (gl) {
+      const debugInfo = gl.getExtension('WEBGL_debug_renderer_info') as {
+        UNMASKED_VENDOR_WEBGL: number;
+        UNMASKED_RENDERER_WEBGL: number;
+      } | null;
+      const rawRenderer = debugInfo
+        ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '')
+        : String(gl.getParameter(gl.RENDERER) || '');
+      const rawVendor = debugInfo
+        ? String(gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) || '')
+        : String(gl.getParameter(gl.VENDOR) || '');
+
+      const cleaned = cleanWebGlRendererName(rawRenderer);
+      if (cleaned && !/^webgl/i.test(cleaned)) {
+        gpuLabel = cleaned;
+      }
+      if (rawVendor.trim()) {
+        gpuVendor = rawVendor.trim();
+      }
+      const loseContext = gl.getExtension('WEBGL_lose_context');
+      loseContext?.loseContext();
+    }
+  } catch {
+    // WebGL unavailable
+  }
+
+  return { cpuLabel, cpuThreads, gpuLabel, gpuVendor, ramHintGB };
+}
+
 export async function runCpuBenchmark(
   onProgress: (p: BenchmarkProgress) => void
 ): Promise<{ score: number; durationMs: number; details: string }> {
@@ -78,7 +155,7 @@ export async function runCpuBenchmark(
 
 export async function runGpuBenchmark(
   onProgress: (p: BenchmarkProgress) => void
-): Promise<{ score: number; durationMs: number; details: string }> {
+): Promise<{ score: number; durationMs: number; details: string; rendererName?: string }> {
   const startTime = performance.now();
   onProgress({ status: 'running', progress: 5, currentTest: 'Preparando teste gráfico acelerado por hardware...' });
 
@@ -86,25 +163,23 @@ export async function runGpuBenchmark(
   canvas.width = 1024;
   canvas.height = 576;
 
-  const contextOptions: WebGLContextAttributes = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false };
+  const contextOptions: WebGLContextAttributes = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
   const gl2 = canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null;
   const gl: WebGLRenderingContext | WebGL2RenderingContext | null =
     gl2 ?? (canvas.getContext('webgl', contextOptions) as WebGLRenderingContext | null);
   if (!gl) {
-    throw new Error('O navegador não disponibilizou WebGL. Ative a aceleração de hardware nas configurações do navegador e tente novamente.');
+    throw new Error('O ambiente não disponibilizou WebGL. Ative a aceleração gráfica por hardware e tente novamente.');
   }
 
   const debugInfo = gl.getExtension('WEBGL_debug_renderer_info') as { UNMASKED_VENDOR_WEBGL: number; UNMASKED_RENDERER_WEBGL: number } | null;
-  const renderer = debugInfo
-    ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || 'GPU não identificada pelo navegador')
-    : 'GPU detectada (identificação detalhada indisponível)';
+  const rawRenderer = debugInfo
+    ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || 'GPU detectada via WebGL')
+    : String(gl.getParameter(gl.RENDERER) || 'GPU detectada via WebGL');
+  const renderer = cleanWebGlRendererName(rawRenderer) || rawRenderer;
   const vendor = debugInfo
     ? String(gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) || '')
     : '';
-
-  if (/swiftshader|llvmpipe|microsoft basic render driver|software rasterizer/i.test(renderer)) {
-    throw new Error('O navegador está usando renderização por software, não a placa de vídeo. Ative a aceleração gráfica do navegador antes de executar este teste.');
-  }
+  const isSoftwareRasterizer = /swiftshader|llvmpipe|microsoft basic render driver|software rasterizer/i.test(rawRenderer);
 
   const isWebGL2 = gl2 !== null;
   const vertexSource = isWebGL2
@@ -220,18 +295,20 @@ export async function runGpuBenchmark(
     const renderFps = Math.round((totalFrames / (duration / 1000)) * 10) / 10;
     const score = renderFps;
 
+    const modeNote = isSoftwareRasterizer ? ' (Modo Software WebGL)' : '';
     onProgress({
       status: 'completed',
       progress: 100,
       currentTest: 'Teste gráfico concluído',
       score,
-      details: `${renderFps.toLocaleString('pt-BR')} quadros/s · ${isWebGL2 ? 'WebGL 2' : 'WebGL'} · ${renderer}`,
+      details: `${renderFps.toLocaleString('pt-BR')} quadros/s · ${isWebGL2 ? 'WebGL 2' : 'WebGL'} · ${renderer}${modeNote}`,
     });
 
     return {
       score,
       durationMs: duration,
-      details: `${totalFrames} quadros renderizados em ${duration.toFixed(0)} ms · Adaptador: ${vendor ? vendor + ' / ' : ''}${renderer}`,
+      rendererName: renderer,
+      details: `${totalFrames} quadros renderizados em ${duration.toFixed(0)} ms · Adaptador: ${vendor ? vendor + ' / ' : ''}${renderer}${modeNote}`,
     };
   } finally {
     if (buffer) gl.deleteBuffer(buffer);

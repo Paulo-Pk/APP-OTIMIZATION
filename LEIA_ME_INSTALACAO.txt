@@ -1,0 +1,37 @@
+============================================================================
+  PC CONTROL ULTIMATE v2.5.0 - INSTALADOR WINDOWS (.EXE) E VERSAO PORTATIL
+  feito por Paulo_PK
+============================================================================
+
+IMPORTANTE: Extraia TODO o conteudo do arquivo ZIP antes de executar!
+
+VOCE PODE ESCOLHER ENTRE DOIS FORMATOS NO WINDOWS:
+
+----------------------------------------------------------------------------
+OPCAO 1: INSTALADOR PADRAO DO WINDOWS (.EXE - Assistente Avancar -> Instalar)
+----------------------------------------------------------------------------
+  - De duplo clique em: INSTALAR_PC_CONTROL_ULTIMATE.bat
+  - Ele compila o app nativo Windows x64 (.NET 10), gera o instalador
+    profissional Inno Setup (publish\installer\PCControlUltimate_Setup_x64_v2.5.exe)
+    e abre automaticamente o assistente classico do Windows com atalho na
+    Area de Trabalho, Menu Iniciar e Desinstalador oficial no Painel de Controle.
+
+----------------------------------------------------------------------------
+OPCAO 2: VERSAO PORTATIL (SEM INSTALAR NO WINDOWS / PENDRIVE)
+----------------------------------------------------------------------------
+  - De duplo clique em: CRIAR_VERSAO_PORTATIL.bat
+  - Ele gera a pasta pronta "PCControlUltimate-Portable-x64\" (e o arquivo
+    "PCControlUltimate-Portable-win-x64-v2.5.zip") com o marcador "portable.mode".
+  - No Modo Portatil, o banco SQLite, Logs e WebView2 ficam salvos dentro de
+    "PortableData\" na propria pasta — sem alterar o Registro nem espalhar
+    arquivos em %LOCALAPPDATA%.
+
+----------------------------------------------------------------------------
+GERACAO AUTOMATICA NA NUVEM (GITHUB ACTIONS - SEM COMPILAR NO SEU PC)
+----------------------------------------------------------------------------
+  - Ao enviar este projeto para o GitHub (Paulo-Pk/APP-OTIMIZATION), o workflow
+    ".github/workflows/windows-ci.yml" compila automaticamente em servidores
+    Windows da nuvem e disponibiliza prontos para download direto:
+      1) PCControlUltimate_Setup_x64_v2.5.exe        (Instalador Padrao)
+      2) PCControlUltimate-Portable-win-x64-v2.5.zip (Versao Portatil)
+============================================================================

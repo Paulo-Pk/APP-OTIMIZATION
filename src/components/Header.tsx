@@ -6,12 +6,13 @@ import {
   AlertTriangle,
   Globe,
   RefreshCw,
-  Cpu,
+  User,
 } from 'lucide-react';
 import { TabId } from '../types';
 import { useI18n } from '../i18n';
-import { nativeBridge, NativeAgentStatus } from '../services/nativeBridge';
-import { downloadCompiledWindowsApp } from '../services/solutionExporter';
+import { nativeBridge, NativeAgentStatus, isDesktopApp } from '../services/nativeBridge';
+import { useUserProfile } from '../contexts/UserProfileContext';
+import { DownloadAppModal } from './modals/DownloadAppModal';
 
 interface HeaderProps {
   currentTab: TabId;
@@ -20,6 +21,7 @@ interface HeaderProps {
   isSimulatedMode: boolean;
   onDownloadSolution: () => void;
   overallScore: number;
+  onNotify?: (notice: { type: 'error' | 'success' | 'warning'; title?: string; message: string }) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -28,11 +30,14 @@ export const Header: React.FC<HeaderProps> = ({
   isSimulatedMode,
   onDownloadSolution,
   overallScore,
+  onNotify,
 }) => {
   const { language, setLanguage, t } = useI18n();
+  const { profile, openProfileModal } = useUserProfile();
   const [agentStatus, setAgentStatus] = useState<NativeAgentStatus>(nativeBridge.getStatus());
   const [isCheckingAgent, setIsCheckingAgent] = useState<boolean>(false);
-  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState<boolean>(false);
+  const desktopMode = isDesktopApp();
 
   useEffect(() => {
     return nativeBridge.subscribe((status) => {
@@ -44,18 +49,6 @@ export const Header: React.FC<HeaderProps> = ({
     setIsCheckingAgent(true);
     await nativeBridge.checkConnection();
     setIsCheckingAgent(false);
-  };
-
-  const handleDownloadExe = async () => {
-    if (downloadProgress !== null) return;
-    setDownloadProgress(0);
-    try {
-      await downloadCompiledWindowsApp((percent) => setDownloadProgress(percent));
-    } catch (err) {
-      console.error('Failed to download compiled Windows app:', err);
-    } finally {
-      setDownloadProgress(null);
-    }
   };
 
   const toggleLanguage = () => {
@@ -115,6 +108,34 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right Controls & Actions */}
       <div className="flex items-center gap-3">
+        {/* Google Account / Personal Profile Button */}
+        <button
+          onClick={openProfileModal}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161a27] hover:bg-[#1d2233] border border-purple-900/40 text-xs text-slate-300 hover:text-white transition-colors cursor-pointer"
+          title={
+            profile.isConnected
+              ? `Perfil Pessoal: ${profile.displayName} (${profile.email})`
+              : 'Conectar Conta Google / Configurar Perfil do Intelligent Assistant'
+          }
+        >
+          {profile.photoURL ? (
+            <img
+              src={profile.photoURL}
+              alt={profile.displayName}
+              referrerPolicy="no-referrer"
+              className="w-4 h-4 rounded-full object-cover border border-purple-400/50"
+            />
+          ) : (
+            <User className="w-3.5 h-3.5 text-purple-400" />
+          )}
+          <span className="font-bold text-[11px] max-w-[110px] truncate">
+            {profile.isConnected ? profile.displayName : 'Conta Google'}
+          </span>
+          {profile.isGoogleAuthenticated && (
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+          )}
+        </button>
+
         {/* Language Switcher Button (PT-BR / EN-US) */}
         <button
           onClick={toggleLanguage}
@@ -147,28 +168,30 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        {/* Compiled Windows x64 App Download (chunked transfer with ZIP verification) */}
-        <button
-          onClick={handleDownloadExe}
-          disabled={downloadProgress !== null}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-950/80 hover:bg-emerald-900/80 disabled:opacity-75 border border-emerald-500/50 text-emerald-300 hover:text-emerald-100 text-xs font-bold transition-colors cursor-pointer shadow-sm"
-          title="Baixar Aplicativo Windows x64 Compilado Pronto (PCControlUltimate.App.exe)"
-        >
-          <Download className={`w-3.5 h-3.5 text-emerald-400 ${downloadProgress !== null ? 'animate-bounce' : ''}`} />
-          <span className="hidden sm:inline">
-            {downloadProgress !== null ? `Baixando ${downloadProgress}%` : 'Baixar App (.EXE)'}
-          </span>
-        </button>
+        {/* Web-only installers: hidden automatically inside the installed Windows desktop app */}
+        {!desktopMode && (
+          <>
+            {/* Windows Installer (.EXE) & Portable (.ZIP) Selector Modal */}
+            <button
+              onClick={() => setIsDownloadModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-500/50 text-emerald-300 hover:text-emerald-100 text-xs font-bold transition-colors cursor-pointer shadow-sm"
+              title="Baixar Instalador Padrão Windows (.EXE) ou Versão Portátil (.ZIP)"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Baixar App (.EXE / Portátil)</span>
+            </button>
 
-        {/* Quick Solution Download */}
-        <button
-          onClick={onDownloadSolution}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#181c2b] hover:bg-[#20263a] border border-purple-500/40 text-purple-300 hover:text-purple-200 text-xs font-semibold transition-colors cursor-pointer shadow-sm"
-          title="Baixar Solução Completa C# .NET 10 (.zip)"
-        >
-          <Download className="w-3.5 h-3.5 text-purple-400" />
-          <span className="hidden sm:inline">{t.common.downloadSolution}</span>
-        </button>
+            {/* Quick Solution Download */}
+            <button
+              onClick={onDownloadSolution}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#181c2b] hover:bg-[#20263a] border border-purple-500/40 text-purple-300 hover:text-purple-200 text-xs font-semibold transition-colors cursor-pointer shadow-sm"
+              title="Baixar Solução Completa C# .NET 10 (.zip)"
+            >
+              <Download className="w-3.5 h-3.5 text-purple-400" />
+              <span className="hidden sm:inline">{t.common.downloadSolution}</span>
+            </button>
+          </>
+        )}
 
         {/* BOOST NOW Primary Action */}
         <button
@@ -186,6 +209,14 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="w-3 h-3 rounded-full bg-rose-500/80" title="Fechar"></div>
         </div>
       </div>
+
+      {!desktopMode && (
+        <DownloadAppModal
+          isOpen={isDownloadModalOpen}
+          onClose={() => setIsDownloadModalOpen(false)}
+          onNotify={onNotify}
+        />
+      )}
     </header>
   );
 };

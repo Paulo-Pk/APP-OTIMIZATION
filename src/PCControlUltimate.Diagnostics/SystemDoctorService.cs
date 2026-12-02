@@ -174,6 +174,19 @@ public class SystemDoctorService
 
         // 4. Windows Event Viewer Stability Audit (WHEA / Kernel-Power 41 / Display 4101)
         var stabilityReport = await _stabilityAuditor.AuditRecentEventsAsync(7, cancellationToken);
+        if (!stabilityReport.EventLogAccessible)
+        {
+            findings.Add(new SystemDoctorFinding(
+                Category: "Estabilidade do Windows",
+                Title: "Não foi possível verificar o histórico de falhas",
+                Severity: DiagnosticSeverityLevel.Baixo,
+                Evidence: stabilityReport.DiagnosticSummary,
+                ProbableCause: "O acesso ao Visualizador de Eventos pode estar restrito por permissões ou políticas deste computador.",
+                RecommendedAction: "Se quiser uma análise completa, abra o PC Control com uma conta autorizada ou peça ao administrador para liberar a leitura do log Sistema. Nenhuma falha foi presumida.",
+                RequiresAdminForRepair: false
+            ));
+        }
+
         if (!stabilityReport.IsSystemStable)
         {
             foreach (var ev in stabilityReport.CriticalEvents.Take(5))
@@ -253,14 +266,18 @@ public class SystemDoctorService
 
         // Target the actual Windows system volume instead of assuming Windows is installed on C:.
         string systemDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
-        var (fileName, args, description) = repairCommandId.ToLowerInvariant() switch
+        var (fileName, args, description, requiresAdmin) = repairCommandId.ToLowerInvariant() switch
         {
-            "dism-checkhealth" => ("dism.exe", "/Online /Cleanup-Image /CheckHealth", "Verificação rápida de integridade do repositório de componentes (DISM CheckHealth)"),
-            "dism-scanhealth" => ("dism.exe", "/Online /Cleanup-Image /ScanHealth", "Varredura profunda de corrupção na imagem do Windows (DISM ScanHealth)"),
-            "sfc-verifyonly" => ("sfc.exe", "/verifyonly", "Verificação de integridade de arquivos protegidos do sistema sem alteração (SFC VerifyOnly)"),
-            "sfc-scannow" => ("sfc.exe", "/scannow", "Verificação e reparo de arquivos protegidos do Windows (SFC ScanNow)"),
-            "chkdsk-readonly" => ("chkdsk.exe", systemDrive, "Inspeção somente-leitura do volume do Windows (CHKDSK)"),
-            _ => (string.Empty, string.Empty, string.Empty)
+            "dism-checkhealth" => ("dism.exe", "/Online /Cleanup-Image /CheckHealth", "Verificação rápida de integridade do repositório de componentes (DISM CheckHealth)", true),
+            "dism-scanhealth" => ("dism.exe", "/Online /Cleanup-Image /ScanHealth", "Varredura profunda de corrupção na imagem do Windows (DISM ScanHealth)", true),
+            "sfc-verifyonly" => ("sfc.exe", "/verifyonly", "Verificação de integridade de arquivos protegidos do sistema sem alteração (SFC VerifyOnly)", true),
+            "sfc-scannow" => ("sfc.exe", "/scannow", "Verificação e reparo de arquivos protegidos do Windows (SFC ScanNow)", true),
+            "chkdsk-readonly" => ("chkdsk.exe", systemDrive, "Inspeção somente-leitura do volume do Windows (CHKDSK)", true),
+            "dns-flush" => ("ipconfig.exe", "/flushdns", "Limpeza do cache de resolução DNS do Windows (ipconfig /flushdns)", false),
+            "dns-register" => ("ipconfig.exe", "/registerdns", "Renovação do registro DNS dos adaptadores de rede (ipconfig /registerdns)", true),
+            "net-adapter-check" => ("netsh.exe", "interface ip show config", "Inspeção de IP, Gateway e DNS dos adaptadores de rede (netsh)", false),
+            "winsock-audit" => ("netsh.exe", "winsock show catalog", "Auditoria somente-leitura do catálogo Winsock LSP", false),
+            _ => (string.Empty, string.Empty, string.Empty, true)
         };
 
         if (string.IsNullOrEmpty(fileName))
@@ -276,7 +293,7 @@ public class SystemDoctorService
             );
         }
 
-        if (!CheckIsAdministrator())
+        if (requiresAdmin && !CheckIsAdministrator())
         {
             return new SystemRepairExecutionResult(
                 repairCommandId,

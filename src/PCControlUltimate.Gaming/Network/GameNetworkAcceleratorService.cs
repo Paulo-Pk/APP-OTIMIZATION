@@ -159,10 +159,10 @@ public static class GameNetworkAcceleratorService
         new(
             DestinationIpSelectiveRoutingSupported: true,
             KernelWfpProcessSplitTunnelEnabled: false,
-            ActiveMechanism: "Policy-Based Destination CIDR Routing (WireGuard AllowedIPs per Game Server Subnet)",
-            AntiCheatSafetyGuarantee: "Zero DLL injection, zero user-mode socket hooks, zero memory manipulation, zero unsigned kernel drivers (reduces anti-cheat conflict surface without promising absolute immunity from third-party policies).",
-            WfpLimitationExplanationPt: "Roteamento Seletivo por Sub-rede de Destino (AllowedIPs) está ATIVO: apenas o tráfego destinado aos IPs dos servidores do jogo é encaminhado pelo túnel, preservando a rota padrão do Windows para os demais aplicativos. O redirecionamento exclusivo por PID/executável via Driver Kernel WFP (Windows Filtering Platform Callout Driver) permanece DESATIVADO nesta versão para evitar hooks invasivos e reduzir o risco de conflito com sistemas anti-cheat (Vanguard, Ricochet, EAC, BattlEye), sem prometer imunidade absoluta frente a políticas externas de terceiros.",
-            WfpLimitationExplanationEn: "Destination-Subnet Selective Routing (AllowedIPs) is ACTIVE: only traffic addressed to the game server IP ranges is routed through the tunnel, preserving the Windows default route for all other apps. Per-process PID split-tunneling via a custom WFP Kernel Callout Driver remains DISABLED in this version to avoid invasive hooks and reduce conflict risk with anti-cheat systems (Vanguard, Ricochet, EAC, BattlEye), without promising absolute immunity from third-party policies."
+            ActiveMechanism: "Not active by default — validated WireGuard AllowedIPs configuration is required",
+            AntiCheatSafetyGuarantee: "No DLL injection, user-mode socket hooks, memory manipulation, or custom unsigned kernel driver is used by the configuration audit. This reduces invasive integration, but does not guarantee compatibility with every anti-cheat policy.",
+            WfpLimitationExplanationPt: "O roteamento seletivo por sub-rede só fica ativo quando um túnel WireGuard com AllowedIPs validados é instalado e confirmado em execução. Esta versão não presume que exista túnel ativo e não altera rotas automaticamente. O redirecionamento exclusivo por PID/executável via Driver Kernel WFP permanece DESATIVADO.",
+            WfpLimitationExplanationEn: "Destination-subnet routing becomes active only after a WireGuard tunnel with validated AllowedIPs is installed and confirmed running. This version does not assume a tunnel is active and does not change routes automatically. Per-process PID/executable routing through a custom WFP kernel callout driver remains DISABLED."
         );
 
     public static (bool success, string errorReason, RelayNodeCandidate? node) RegisterOrUpdateRelayNode(
@@ -191,9 +191,15 @@ public static class GameNetworkAcceleratorService
         }
 
         var cidrs = (gameTargetCidrs ?? Array.Empty<string>())
-            .Select(c => c.Trim())
             .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        if (cidrs.Count == 0)
+        {
+            return (false, "EMPTY_GAME_TARGET_CIDRS: Informe ao menos uma sub-rede de destino do jogo para registrar o nó.", null);
+        }
 
         foreach (var cidr in cidrs)
         {
@@ -201,6 +207,11 @@ public static class GameNetworkAcceleratorService
             {
                 return (false, $"INVALID_CIDR_BLOCK: O bloco CIDR '{cidr}' não é uma sub-rede IPv4/IPv6 válida.", null);
             }
+        }
+
+        if (!WireGuardTunnelManager.IsValidWireGuardKey(publicKey))
+        {
+            return (false, "INVALID_RELAY_PUBLIC_KEY: A chave pública WireGuard do nó está ausente ou fora do formato Curve25519 Base64.", null);
         }
 
         var candidate = new RelayNodeCandidate(
@@ -229,17 +240,19 @@ public static class GameNetworkAcceleratorService
         string trimmed = hostOrIp.Trim();
         if (!SafeHostOrIpRegex.IsMatch(trimmed)) return false;
         if (trimmed.Contains("..") || trimmed.StartsWith('-') || trimmed.EndsWith('-')) return false;
-        return true;
+        if (IPAddress.TryParse(trimmed, out _)) return true;
+        return !trimmed.Contains(':') && Uri.CheckHostName(trimmed) == UriHostNameType.Dns;
     }
 
-    private static bool IsMainGameTitle(string? title)
+    internal static bool IsMainGameTitle(string? title)
     {
         if (string.IsNullOrWhiteSpace(title)) return false;
 
-        // Exclude separately catalogued add-ons while keeping normal editions of base games.
+        // Exclude separately catalogued add-ons, redistributables, dedicated servers, SDKs, and runtime tools
+        // while keeping normal editions of base games.
         return !Regex.IsMatch(
             title,
-            @"\b(dlc|season\s*pass|expansion(?:\s*pass|\s*pack)?|add[\s-]?on|content\s*pack|soundtrack|original\s*soundtrack|ost|supporter\s*pack|upgrade\s*pack|cosmetic\s*pack|bonus\s*content|artbook|map\s*pack|character\s*pack|mission\s*pack|story\s*pack|starter\s*pack|demo|playtest)\b",
+            @"\b(dlc|season\s*pass|expansion(?:\s*pass|\s*pack)?|add[\s-]?on|content\s*pack|texture\s*pack|soundtrack|original\s*soundtrack|ost|supporter\s*pack|upgrade\s*pack|cosmetic\s*pack|bonus\s*content|artbook|map\s*pack|character\s*pack|mission\s*pack|story\s*pack|starter\s*pack|demo|playtest|redistributables?|dedicated\s*server|modding\s*tools?|creation\s*kit|sdk|proton(?:\s*experimental|\s*hotfix|\s*\d)|steamworks\s*common)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
@@ -294,6 +307,23 @@ public static class GameNetworkAcceleratorService
             AddSteamRegistryRoot(steamRoots, RegistryHive.LocalMachine, RegistryView.Registry64,
                 @"Software\WOW6432Node\Valve\Steam", "InstallPath");
 
+            // Check standard Steam folders across fixed drives (bounded to known top-level folders, no full-disk scan)
+            try
+            {
+                foreach (DriveInfo drive in DriveInfo.GetDrives())
+                {
+                    if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+                    string rootDir = drive.RootDirectory.FullName;
+                    foreach (string rel in new[] { "Steam", "SteamLibrary", @"Games\Steam", @"Games\SteamLibrary", @"Program Files (x86)\Steam", @"Program Files\Steam" })
+                    {
+                        string candidate = Path.Combine(rootDir, rel);
+                        if (Directory.Exists(Path.Combine(candidate, "steamapps")))
+                            steamRoots.Add(Path.GetFullPath(candidate));
+                    }
+                }
+            }
+            catch { }
+
             // Expand the complete set of Steam libraries before reading app manifests.
             foreach (string root in steamRoots.ToArray())
             {
@@ -301,6 +331,12 @@ public static class GameNetworkAcceleratorService
                 if (!File.Exists(libraryFile)) continue;
                 string vdf = File.ReadAllText(libraryFile);
                 foreach (Match match in Regex.Matches(vdf, @"""path""\s*""([^""]+)""", RegexOptions.IgnoreCase))
+                {
+                    string library = match.Groups[1].Value.Replace(@"\\", @"\");
+                    if (Directory.Exists(library)) steamRoots.Add(Path.GetFullPath(library));
+                }
+                // Support older Steam libraryfolders.vdf format: "1" "D:\\SteamLibrary"
+                foreach (Match match in Regex.Matches(vdf, @"""\d+""\s*""([A-Za-z]:[^""]+)""", RegexOptions.IgnoreCase))
                 {
                     string library = match.Groups[1].Value.Replace(@"\\", @"\");
                     if (Directory.Exists(library)) steamRoots.Add(Path.GetFullPath(library));
@@ -365,6 +401,35 @@ public static class GameNetworkAcceleratorService
                     catch { /* Skip unreadable or malformed manifests. */ }
                 }
             }
+
+            // Fallback: Epic LauncherInstalled.dat for installations not listed in Manifests/*.item
+            string launcherInstalledDat = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Epic", "UnrealEngineLauncher", "LauncherInstalled.dat");
+            if (File.Exists(launcherInstalledDat))
+            {
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(launcherInstalledDat));
+                    if (doc.RootElement.TryGetProperty("InstallationList", out JsonElement list) &&
+                        list.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement item in list.EnumerateArray())
+                        {
+                            string loc = ReadManifestString(item, "InstallLocation");
+                            string appName = ReadManifestString(item, "AppName");
+                            if (string.IsNullOrWhiteSpace(loc) || string.IsNullOrWhiteSpace(appName)) continue;
+                            string fullLoc = Path.GetFullPath(loc);
+                            if (!Directory.Exists(fullLoc)) continue;
+                            if (games.ContainsKey("Epic Games:" + appName)) continue;
+                            string folderTitle = Path.GetFileName(fullLoc.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                            if (string.IsNullOrWhiteSpace(folderTitle)) folderTitle = appName;
+                            Add(new InstalledGameEntry(folderTitle, "Epic Games", fullLoc, appName, null, true));
+                        }
+                    }
+                }
+                catch { }
+            }
         }
         catch { /* Epic Games is optional. */ }
 
@@ -406,6 +471,8 @@ public static class GameNetworkAcceleratorService
         // official MicrosoftGame.config game manifest (not every Store app).
         AddMicrosoftStoreGames(games);
         AddXboxGamesFolderGames(games);
+        AddRiotGames(games);
+        AddUninstallRegistryGames(games);
 
         return games.Values
             .Where(game => !IsDlcOrNonGameCatalogEntry(game.Title))
@@ -454,6 +521,167 @@ public static class GameNetworkAcceleratorService
         catch
         {
             // Xbox folder discovery is optional; other launcher catalogs remain available.
+        }
+    }
+
+    private static void AddRiotGames(Dictionary<string, InstalledGameEntry> games)
+    {
+        try
+        {
+            string riotInstallsPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Riot Games", "RiotClientInstalls.json");
+            if (File.Exists(riotInstallsPath))
+            {
+                using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(riotInstallsPath));
+                if (doc.RootElement.TryGetProperty("associated_client", out JsonElement assoc) &&
+                    assoc.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (JsonProperty prop in assoc.EnumerateObject())
+                    {
+                        string rawPath = prop.Name.Replace('/', Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar);
+                        if (string.IsNullOrWhiteSpace(rawPath) || !Directory.Exists(rawPath)) continue;
+                        string folderName = Path.GetFileName(rawPath);
+                        string title = folderName.ToLowerInvariant() switch
+                        {
+                            "live" => Path.GetFileName(Path.GetDirectoryName(rawPath) ?? rawPath),
+                            _ => folderName
+                        };
+                        if (string.Equals(title, "Riot Client", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(title, "VALORANT", StringComparison.OrdinalIgnoreCase)) title = "VALORANT";
+                        else if (string.Equals(title, "League of Legends", StringComparison.OrdinalIgnoreCase)) title = "League of Legends";
+                        string appId = "riot-" + Regex.Replace(title.ToLowerInvariant(), @"[^a-z0-9]+", "-").Trim('-');
+                        if (!string.IsNullOrWhiteSpace(title) && !IsDlcOrNonGameCatalogEntry(title))
+                        {
+                            games["Riot Games:" + appId] = new InstalledGameEntry(title, "Riot Games", rawPath, appId, null, true);
+                        }
+                    }
+                }
+            }
+        }
+        catch { /* Riot Games is optional. */ }
+    }
+
+    private static void AddUninstallRegistryGames(Dictionary<string, InstalledGameEntry> games)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var uninstallHives = new (RegistryHive Hive, RegistryView View, string SubKey)[]
+        {
+            (RegistryHive.LocalMachine, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (RegistryHive.LocalMachine, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (RegistryHive.CurrentUser, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (RegistryHive.CurrentUser, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")
+        };
+
+        var knownGamePublishers = new[]
+        {
+            "Riot Games", "Blizzard Entertainment", "Rockstar Games", "Electronic Arts",
+            "Ubisoft", "Activision", "Bethesda Softworks", "Square Enix", "Capcom",
+            "Bandai Namco", "CD PROJEKT", "Epic Games", "Wargaming", "miHoYo",
+            "HoYoverse", "COGNOSPHERE", "Roblox", "Mojang", "Garena", "Respawn",
+            "Bungie", "Valve", "Kuro Games", "Krafton", "PUBG", "Pearl Abyss"
+        };
+
+        var excludedLauncherNames = new[]
+        {
+            "Steam", "Epic Games Launcher", "Riot Client", "Battle.net", "EA app",
+            "Ubisoft Connect", "Rockstar Games Launcher", "GOG GALAXY", "Origin",
+            "Rockstar Games Social Club", "Riot Vanguard", "Easy Anti-Cheat", "BattlEye"
+        };
+
+        foreach (var (hive, view, subKeyPath) in uninstallHives)
+        {
+            try
+            {
+                using RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using RegistryKey? uninstallRoot = baseKey.OpenSubKey(subKeyPath);
+                if (uninstallRoot is null) continue;
+
+                foreach (string subKeyName in uninstallRoot.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using RegistryKey? entry = uninstallRoot.OpenSubKey(subKeyName);
+                        if (entry is null) continue;
+
+                        string displayName = (entry.GetValue("DisplayName") as string)?.Trim() ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(displayName) || IsDlcOrNonGameCatalogEntry(displayName)) continue;
+                        if (excludedLauncherNames.Any(ex => string.Equals(ex, displayName, StringComparison.OrdinalIgnoreCase))) continue;
+
+                        string publisher = (entry.GetValue("Publisher") as string)?.Trim() ?? string.Empty;
+                        string installLocation = (entry.GetValue("InstallLocation") as string)?.Trim() ?? string.Empty;
+                        string displayIcon = (entry.GetValue("DisplayIcon") as string)?.Trim() ?? string.Empty;
+
+                        string? detectedLauncher = null;
+                        string appId = subKeyName;
+
+                        Match steamAppMatch = Regex.Match(subKeyName, @"^Steam App (\d+)$", RegexOptions.IgnoreCase);
+                        if (steamAppMatch.Success)
+                        {
+                            detectedLauncher = "Steam";
+                            appId = steamAppMatch.Groups[1].Value;
+                        }
+                        else if (subKeyName.StartsWith("Riot Game ", StringComparison.OrdinalIgnoreCase) ||
+                                 publisher.Contains("Riot Games", StringComparison.OrdinalIgnoreCase))
+                        {
+                            detectedLauncher = "Riot Games";
+                        }
+                        else if (publisher.Contains("Blizzard", StringComparison.OrdinalIgnoreCase))
+                        {
+                            detectedLauncher = "Battle.net";
+                        }
+                        else if (publisher.Contains("Rockstar", StringComparison.OrdinalIgnoreCase))
+                        {
+                            detectedLauncher = "Rockstar Games";
+                        }
+                        else if (knownGamePublishers.Any(p => publisher.Contains(p, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            detectedLauncher = publisher.Contains("Electronic Arts", StringComparison.OrdinalIgnoreCase) ? "EA app"
+                                : publisher.Contains("Ubisoft", StringComparison.OrdinalIgnoreCase) ? "Ubisoft Connect"
+                                : publisher.Contains("Epic Games", StringComparison.OrdinalIgnoreCase) ? "Epic Games"
+                                : "Manual";
+                        }
+
+                        if (detectedLauncher is null) continue;
+
+                        string? executablePath = null;
+                        if (!string.IsNullOrWhiteSpace(displayIcon))
+                        {
+                            string cleanedIcon = displayIcon.Trim('"').Split(',')[0].Trim('"');
+                            if (cleanedIcon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(cleanedIcon))
+                            {
+                                executablePath = cleanedIcon;
+                                if (string.IsNullOrWhiteSpace(installLocation))
+                                    installLocation = Path.GetDirectoryName(cleanedIcon) ?? string.Empty;
+                            }
+                        }
+
+                        if (string.IsNullOrWhiteSpace(installLocation) || !Directory.Exists(installLocation)) continue;
+
+                        bool alreadyHasTitle = games.Values.Any(g =>
+                            string.Equals(g.Title, displayName, StringComparison.OrdinalIgnoreCase));
+                        if (alreadyHasTitle) continue;
+
+                        string? coverUrl = string.Equals(detectedLauncher, "Steam", StringComparison.OrdinalIgnoreCase) &&
+                                           Regex.IsMatch(appId, @"^\d+$")
+                            ? $"https://cdn.cloudflare.steamstatic.com/steam/apps/{appId}/library_600x900.jpg"
+                            : null;
+
+                        games[detectedLauncher + ":" + appId] = new InstalledGameEntry(
+                            displayName,
+                            detectedLauncher,
+                            Path.GetFullPath(installLocation),
+                            appId,
+                            executablePath,
+                            true,
+                            coverUrl
+                        );
+                    }
+                    catch { /* Skip individual unreadable registry entries. */ }
+                }
+            }
+            catch { /* Skip inaccessible registry views. */ }
         }
     }
 

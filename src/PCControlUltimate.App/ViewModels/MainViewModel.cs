@@ -2252,21 +2252,21 @@ public class MainViewModel : INotifyPropertyChanged
         var items = new[]
         {
             new ModuleCapabilityMatrixItem(1, "Dashboard", "Funcional", "UniversalHardwareEngine + Sensores", "Sessão + SQLite", "Visão executiva universal com perfil automático do PC, CPU, GPU dedicada/integrada, RAM e NVMe."),
-            new ModuleCapabilityMatrixItem(2, "Hardware Monitor", "Funcional", "UniversalHardwareEngine + LHM + WMI", "Logs / Sessão", "Pipeline multi-fonte com proveniência por métrica; N/D quando não suportado."),
+            new ModuleCapabilityMatrixItem(2, "Hardware Monitor", "Funcional", "UniversalHardwareEngine + LHM + WMI + SMART + Processos", "Logs / Sessão", "Pipeline multi-fonte com proveniência por métrica, processos em tempo real, histórico térmico da sessão e saúde SMART quando suportada; N/D quando não suportado."),
             new ModuleCapabilityMatrixItem(3, "GPU Health Lab", "Funcional", "GpuThermalAuditor (Multi-Vendor)", "Logs / Sessão", "Suporte universal AMD Radeon, NVIDIA GeForce/RTX, Intel Arc e Qualcomm Adreno; avalia Core vs Hotspot ΔT."),
             new ModuleCapabilityMatrixItem(4, "Boost Center", "Funcional (Perfis)", "RegistryOptimizer + CompatibilityEngine", "SQLite + Ledger DPAPI", "Aplica perfis reversíveis com verificação de compatibilidade e backup SHA-256."),
-            new ModuleCapabilityMatrixItem(5, "Game Center", "Funcional (biblioteca + processos)", "GameNetworkAcceleratorService", "Sessão", "Descobre jogos por catálogos Steam, Epic, GOG, Ubisoft, EA e Xbox/Microsoft Store; identifica processos e conexões TCP/UDP em execução."),
-            new ModuleCapabilityMatrixItem(6, "Performance Lab", "Funcional", "PresentMonSessionParser", "Arquivos CSV", "Captura frametimes reais (Média, 1% Low, 0.1% Low) via Intel PresentMon CLI."),
-            new ModuleCapabilityMatrixItem(7, "Benchmark Center", "Parcial (CPU e buffer de memória)", "Benchmark local da MainViewModel", "Sessão", "Mede operações aritméticas de CPU e taxa de escrita de um buffer de 32 MiB; não mede a largura de banda física da RAM e ainda não executa benchmarks dedicados de GPU nem de armazenamento."),
-            new ModuleCapabilityMatrixItem(8, "Diagnostics / System Doctor", "Funcional (auditoria em leitura)", "SystemDoctorService + IntegrityVerifier", "Registro + EventLog + sessão", "Executa auditoria abrangente sob demanda, apresenta evidências e ações recomendadas; a verificação não altera configurações do Windows."),
-            new ModuleCapabilityMatrixItem(9, "Windows Tweaks", "Funcional (leitura, aplicação e reversão)", "RegistryOptimizer + Agente Privilegiado", "Ledger DPAPI+HMAC + SQLite", "Consulta estados reais dos 23 ajustes, permite atualizar a leitura sem gravar no Registro e exibe explicações curtas em português, com aplicação e reversão verificadas pelo agente."),
-            new ModuleCapabilityMatrixItem(10, "Debloat & Cleaner", "Funcional (6 categorias)", "DiskCleanerEngine", "Relatório de Sessão", "Faz varredura e exclusão real em seis áreas autorizadas, incluindo Prefetch e cache de Entrega do Windows; arquivos em uso são preservados."),
+            new ModuleCapabilityMatrixItem(5, "Game Center", "Funcional (Biblioteca + Modo Jogo Reversível)", "GameNetworkAcceleratorService + GameModeSessionService", "Sessão + JSON Local", "Descobre jogos principais (filtrando DLCs, redistributables, SDKs e Proton) e oferece Modo Jogo reversível com restauração do plano de energia e listagem segura de processos não essenciais em segundo plano."),
+            new ModuleCapabilityMatrixItem(6, "Performance Lab", "Parcial (PresentMon externo)", "PresentMonSessionParser", "Arquivos CSV", "Captura FPS Médio, 1% Low e frametime quando o Intel PresentMon CLI estiver instalado; ainda não grava 0.1% Low nem possui overlay próprio."),
+            new ModuleCapabilityMatrixItem(7, "Benchmark Center", "Parcial (CPU, buffer de memória e WinSAT D3D)", "Benchmark local da MainViewModel + WinSAT", "Sessão", "Mede operações aritméticas de CPU, taxa de escrita de um buffer de 32 MiB e executa o teste Direct3D do WinSAT quando disponível no Windows; não mede a largura de banda física da RAM nem executa benchmark de armazenamento."),
+            new ModuleCapabilityMatrixItem(8, "Diagnostics / System Doctor", "Funcional (Auditoria + Defender/Firewall)", "SystemDoctorService + PrivacyAndSecurityAuditService", "Registro + EventLog + WMI", "Executa auditoria abrangente sob demanda, postura do Microsoft Defender (incluindo exclusões amplas) e perfis do Firewall do Windows sem falsos positivos."),
+            new ModuleCapabilityMatrixItem(9, "Windows Tweaks", "Funcional (Registro + Inicialização + Privacidade)", "RegistryOptimizer + StartupManagerService + PrivacyAndSecurityAuditService", "Ledger DPAPI+HMAC + Backups JSON", "Consulta/aplica/reverte ajustes do Registro, gerencia programas de inicialização com backup/restauração e configura privacidade do Windows com reversão garantida."),
+            new ModuleCapabilityMatrixItem(10, "Debloat & Cleaner", "Funcional (Limpeza Inteligente + Análise de Disco)", "DiskCleanerEngine + SmartCleanerAndDiskAnalyzerService", "Recibos + Exclusões + Histórico JSON", "Limpa caches de sistema, navegadores, apps e jogos com pré-visualização arquivo por arquivo, exclusões protegidas, análise de espaço por categoria, pastas vazias e localizador de duplicados via SHA-256."),
             new ModuleCapabilityMatrixItem(11, "Network Lab", "Funcional", "NetworkDiagnosticsService", "Histórico em Memória", "ICMP Echo, TCP:443 multi-alvo, DNS e Throughput separados; zero perda TCP artificial."),
             new ModuleCapabilityMatrixItem(12, "Game Network Accelerator", "Parcial (sem provedor incluso)", "GameNetworkAcceleratorService + WireGuard", "SQLite + ACL Restrita", "Mede rota direta e permite avaliar um relay/VPS próprio; não inclui rede global de roteamento nem divisão por processo via WFP nesta versão."),
             new ModuleCapabilityMatrixItem(13, "Peripheral Test", "Parcial (somente monitor)", "DisplaySettingsService + Stopwatch", "Sessão", "Mostra informações do monitor e frequência do contador do Windows; não mede polling real de mouse/teclado nem perda de eventos."),
-            new ModuleCapabilityMatrixItem(14, "Driver Center", "Parcial (inventário)", "DriverScannerService (WMI)", "Somente Leitura", "Lista drivers de algumas classes de dispositivos; ainda não identifica com segurança todos os dispositivos sem driver nem compara versões com as versões oficiais atuais."),
-            new ModuleCapabilityMatrixItem(15, "Software Hub", "Funcional (14 Categorias)", "WingetSoftwareCenterService", "Fila Verificada", "Busca, verifica, instala, atualiza e desinstala pacotes oficiais via winget com confirmação."),
-            new ModuleCapabilityMatrixItem(16, "Restore Center", "Funcional", "RegistrySnapshotEngine + Ledger", "JSON SHA-256 + DPAPI", "Verificação SHA-256 obrigatória, histórico de alterações e rollback transacional."),
+            new ModuleCapabilityMatrixItem(14, "Driver Center", "Parcial (inventário e problemas básicos)", "DriverScannerService (WMI + PnP)", "Somente Leitura", "Lista drivers assinados e dispositivos de classes relevantes com erro ou driver ausente no PnP; não instala drivers de fontes não confiáveis e diferencia claramente inventariado de desatualizado."),
+            new ModuleCapabilityMatrixItem(15, "Software Hub", "Funcional (Catálogo + Instalados + Atualizações WinGet)", "WingetSoftwareCenterService + InstalledSoftwareAndUpdatesService", "Fila Verificada + Registro", "Instala aplicativos oficiais, inventaria programas instalados com desinstalação confirmada e verifica/atualiza pacotes desatualizados via WinGet."),
+            new ModuleCapabilityMatrixItem(16, "Restore Center", "Funcional (Registro + Histórico Unificado + Agendador)", "RegistrySnapshotEngine + UnifiedHistoryAndSchedulerService", "JSON SHA-256 + DPAPI + SchTasks", "Verificação SHA-256 obrigatória, histórico unificado com desfazer e agendador de tarefas de manutenção seguras."),
             new ModuleCapabilityMatrixItem(17, "AI Assistant", "Consultivo Baseado em Evidências", "RecommendationEngine + Diagnóstico Local", "Somente Leitura", "Gera recomendações baseadas exclusivamente em evidências reais sem viés de fabricante.")
         };
         foreach (var item in items)
@@ -2365,11 +2365,14 @@ public class MainViewModel : INotifyPropertyChanged
             {
                 InstalledDrivers.Clear();
                 foreach (var driver in drivers) InstalledDrivers.Add(driver);
-                DriverScanStatusText = !string.IsNullOrWhiteSpace(DriverScannerService.LastScanError)
-                    ? $"A leitura de drivers não foi concluída: {DriverScannerService.LastScanError}"
-                    : InstalledDrivers.Count > 0
-                        ? $"Escaneamento concluído: {InstalledDrivers.Count} driver(s) instalados encontrados no Windows. O status informa assinatura, não atualização."
-                        : "O Windows não retornou drivers nesta consulta. Verifique o serviço WMI e tente novamente.";
+                bool hasPartialInventory = InstalledDrivers.Count > 0 && !string.IsNullOrWhiteSpace(DriverScannerService.LastQueryError);
+                DriverScanStatusText = hasPartialInventory
+                    ? $"Escaneamento parcial ({InstalledDrivers.Count} item(ns)): {DriverScannerService.LastQueryError}"
+                    : !string.IsNullOrWhiteSpace(DriverScannerService.LastQueryError)
+                        ? $"A leitura de drivers não foi concluída: {DriverScannerService.LastQueryError}"
+                        : InstalledDrivers.Count > 0
+                            ? $"Escaneamento concluído: {InstalledDrivers.Count} driver(s)/dispositivo(s) encontrados no Windows. O status informa assinatura e erros reportados pelo PnP, não comparação com versões mais novas na internet."
+                            : "O Windows não retornou drivers nesta consulta. Verifique o serviço WMI e tente novamente.";
             });
         }
         catch (Exception ex)
@@ -2458,7 +2461,24 @@ public class MainViewModel : INotifyPropertyChanged
                 _ => $"{Loc["SensorStatusUnavailable"]} ({snap.DiagnosticReason})"
             };
 
-            if (snap.IsHardwareMonitorAvailable)
+            bool hasPartialTelemetry =
+                snap.IsHardwareMonitorAvailable ||
+                !string.IsNullOrWhiteSpace(snap.CpuModelName) ||
+                !string.IsNullOrWhiteSpace(snap.GpuModelName) ||
+                snap.CpuPackageTemp.HasValue ||
+                snap.CpuTotalLoad.HasValue ||
+                snap.CpuClockMhz.HasValue ||
+                snap.GpuCoreTemp.HasValue ||
+                snap.GpuHotspotTemp.HasValue ||
+                snap.GpuLoadPercent.HasValue ||
+                snap.GpuVramUsedMb.HasValue ||
+                snap.GpuVramTotalMb.HasValue ||
+                snap.RamUsedGb.HasValue ||
+                snap.RamTotalGb.HasValue ||
+                (snap.StorageDrives?.Count > 0) ||
+                (snap.Sensors?.Count > 0);
+
+            if (hasPartialTelemetry)
             {
                 foreach (var drive in snap.StorageDrives ?? Array.Empty<StorageTelemetryPoint>())
                     StorageDrives.Add(drive);

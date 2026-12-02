@@ -1,0 +1,260 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 & Phase 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Hardened global primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Pillar 2: Validation Blueprint for UserProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'usageFocus',
+          'favoriteGames',
+          'hardwareNotes',
+          'assistantCustomInstructions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'usageFocus',
+          'favoriteGames',
+          'hardwareNotes',
+          'assistantCustomInstructions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.photoURL is string
+        && data.photoURL.size() <= 1024
+        && data.usageFocus is string
+        && data.usageFocus.size() <= 32
+        && data.usageFocus in ['competitive_gaming', 'aaa_gaming', 'work_creation', 'balanced']
+        && data.favoriteGames is string
+        && data.favoriteGames.size() <= 500
+        && data.hardwareNotes is string
+        && data.hardwareNotes.size() <= 600
+        && data.assistantCustomInstructions is string
+        && data.assistantCustomInstructions.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Pillar 2: Validation Blueprint for AssistantMessage
+    function isValidAssistantMessage(data) {
+      return data.keys().hasAll([
+          'userId',
+          'role',
+          'text',
+          'timestampLabel',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'role',
+          'text',
+          'timestampLabel',
+          'createdAt'
+        ])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId == request.auth.uid
+        && data.role is string
+        && data.role.size() <= 16
+        && data.role in ['user', 'assistant']
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 12000
+        && data.timestampLabel is string
+        && data.timestampLabel.size() >= 1
+        && data.timestampLabel.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    // Pillar 2: Validation Blueprint for AppBackupProfile
+    function isValidAppBackupProfile(data) {
+      return data.keys().hasAll([
+          'userId',
+          'name',
+          'apps',
+          'appCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'name',
+          'apps',
+          'appCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.apps is list
+        && data.apps.size() <= 200
+        && data.appCount is int
+        && data.appCount >= 0
+        && data.appCount <= 200
+        && data.appCount == data.apps.size()
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // User Personal Profiles (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'email',
+            'photoURL',
+            'usageFocus',
+            'favoriteGames',
+            'hardwareNotes',
+            'assistantCustomInstructions',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: Intelligent Assistant Personal Chat History
+      match /assistantMessages/{messageId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && existing().userId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        // Pillar 8: Secure List Query without get()/exists() inside list
+        allow list: if isOwner(userId)
+          && existing().userId == request.auth.uid;
+
+        // Pillar 1 & Phase 4.10/4.11: Auth -> Static Validation -> Relational Master Gate
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidAssistantMessage(incoming())
+          && incoming().userId == userId
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && existing().userId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+
+      // Subcollection: Post-Format Software Hub Cloud Backups
+      match /appBackups/{backupId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(backupId)
+          && existing().userId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        // Pillar 8: Secure List Query without get()/exists() inside list
+        allow list: if isOwner(userId)
+          && existing().userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(backupId)
+          && isValidAppBackupProfile(incoming())
+          && incoming().userId == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(backupId)
+          && isValidAppBackupProfile(incoming())
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'apps',
+            'appCount',
+            'updatedAt'
+          ])
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(backupId)
+          && existing().userId == request.auth.uid
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+      }
+    }
+  }
+}

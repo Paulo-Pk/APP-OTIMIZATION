@@ -1,54 +1,59 @@
-name: Windows Native Build, Test & Release x64
+name: Windows Native Build, Installer (.EXE) & Portable (.ZIP)
 
 on:
   push:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - main
       - master
       - 'feature/**'
-      - feature/game-network-accelerator
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Publicar tambem nos GitHub Releases (tag v2.5.0)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
 
 jobs:
-  build-and-test-windows:
-    name: Build, Test & Publish .NET 10 WPF (windows-latest x64)
+  build-and-package-windows:
+    name: Build, Test, Setup EXE & Portable ZIP (windows-latest x64)
     runs-on: windows-latest
 
     steps:
       - name: 1. Checkout Repository
         uses: actions/checkout@v4
 
-      - name: 1.5 Setup Bun and validate the TypeScript application
+      - name: 2. Setup Bun & Build React Frontend
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
-      - name: 1.6 Install frontend dependencies
-        run: bun install --frozen-lockfile
-
-      - name: 1.7 Lint and build the frontend
+      - name: 3. Install, Lint and Build Frontend
         run: |
+          bun install --frozen-lockfile
           bun run lint
           bun run build
 
-      - name: 2. Setup .NET 10 SDK (x64)
+      - name: 4. Setup .NET 10 SDK (x64)
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'ga'
 
-      - name: 3. Display .NET SDK Info & Restore Solution Dependencies
+      - name: 5. Restore & Audit NuGet Dependencies
+        shell: pwsh
         run: |
           dotnet --info
           dotnet restore PCControlUltimate.sln
-
-      - name: 4. Audit NuGet Dependency Graph for Vulnerable Packages
-        shell: pwsh
-        run: |
           $vulnOutput = dotnet list PCControlUltimate.sln package --vulnerable --include-transitive | Out-String
           Write-Host $vulnOutput
           if ($vulnOutput -match "has the following vulnerable packages") {
@@ -56,18 +61,26 @@ jobs:
             exit 1
           }
 
-      - name: 5. Build Solution (Release x64)
-        run: dotnet build PCControlUltimate.sln -c Release -p:Platform=x64
-
-      - name: 6. Run xUnit Automated Security, SQLite, DI & Network Tests (Release x64)
-        run: dotnet test PCControlUltimate.sln -c Release -p:Platform=x64 --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
+      - name: 6. Build Solution & Run Automated xUnit Tests (Release x64)
+        run: |
+          dotnet build PCControlUltimate.sln -c Release -p:Platform=x64
+          dotnet test PCControlUltimate.sln -c Release -p:Platform=x64 --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
 
       - name: 7. Publish Native WPF Application (Windows x64 Self-Contained)
-        if: github.event_name == 'workflow_dispatch'
-        run: dotnet publish src/PCControlUltimate.App/PCControlUltimate.App.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o artifacts/publish/win-x64
+        if: github.event_name != 'pull_request'
+        run: |
+          dotnet publish src/PCControlUltimate.App/PCControlUltimate.App.csproj `
+            -c Release `
+            -r win-x64 `
+            -p:Platform=x64 `
+            --self-contained true `
+            -p:PublishSingleFile=false `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o artifacts/publish/win-x64
 
-      - name: 8. Verify Published Executable, Native Libraries & SQLite Dependencies
-        if: github.event_name == 'workflow_dispatch'
+      - name: 8. Verify Published Executable, Frontend & SQLite Libraries
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $publishDir = "artifacts/publish/win-x64"
@@ -95,32 +108,96 @@ jobs:
               exit 1
             }
           }
-          Write-Host "Verified all required executables, assemblies, and SQLite dependencies in $publishDir"
+          Write-Host "Verified all required executables, frontend, assemblies, and SQLite dependencies in $publishDir"
 
-      - name: 9. Package & Verify Windows x64 Release ZIP Archive
-        if: success() && github.event_name == 'workflow_dispatch'
+      - name: 9. Package Portable Edition ZIP (Zero-Install with portable.mode)
+        if: success() && github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          Compress-Archive -Path "artifacts/publish/win-x64/*" -DestinationPath "artifacts/PCControlUltimate-win-x64-Release.zip" -Force
-          if (!(Test-Path "artifacts/PCControlUltimate-win-x64-Release.zip")) {
-            Write-Error "Release ZIP archive was not created!"
-            exit 1
-          }
-          $zipSize = (Get-Item "artifacts/PCControlUltimate-win-x64-Release.zip").Length
-          Write-Host "Verified Release ZIP size: $zipSize bytes"
+          $portableDir = "artifacts/portable/PCControlUltimate-Portable-x64"
+          $portableZip = "artifacts/PCControlUltimate-Portable-win-x64-v2.5.zip"
+          New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
+          Copy-Item -Path "artifacts/publish/win-x64/*" -Destination $portableDir -Recurse -Force
+          Set-Content -Path (Join-Path $portableDir "portable.mode") -Value "PC Control Ultimate Portable Mode Enabled" -Encoding UTF8
+          Set-Content -Path (Join-Path $portableDir "LEIA_ME_PORTATIL.txt") -Value "PC CONTROL ULTIMATE v2.5.0 - VERSAO PORTATIL (feito por Paulo_PK)`r`nExecute PCControlUltimate.App.exe diretamente sem instalar. Dados salvos em PortableData\." -Encoding UTF8
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $portableZip -Force
+          $zipSize = (Get-Item $portableZip).Length
+          Write-Host "Verified Portable ZIP size: $zipSize bytes"
           if ($zipSize -lt 1000000) {
-            Write-Error "Release ZIP archive is unexpectedly small ($zipSize bytes) for a self-contained publish."
+            Write-Error "Portable ZIP is unexpectedly small ($zipSize bytes)."
             exit 1
           }
 
-      - name: 10. Upload Windows x64 Release Artifact & Test Results
-        # Keep PR validation storage-free; publish an artifact only on an explicit manual run.
-        if: success() && github.event_name == 'workflow_dispatch'
+      - name: 10. Compile Standard Windows Setup Wizard (.EXE via Inno Setup 6)
+        if: success() && github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $sourceDir = (Resolve-Path "artifacts/publish/win-x64").Path
+          $outputDir = (New-Item -ItemType Directory -Path "artifacts/installer" -Force).FullName
+          & $iscc "/DSourceDir=$sourceDir" "/DOutputDir=$outputDir" "installer/PCControlUltimate-Setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Inno Setup compiler failed with exit code $LASTEXITCODE"
+            exit 1
+          }
+          $setupExe = Join-Path $outputDir "PCControlUltimate_Setup_x64_v2.5.exe"
+          if (!(Test-Path $setupExe)) {
+            Write-Error "Expected installer binary was not generated: $setupExe"
+            exit 1
+          }
+          $exeSize = (Get-Item $setupExe).Length
+          Write-Host "Verified Standard Windows Installer EXE size: $exeSize bytes"
+          if ($exeSize -lt 1000000) {
+            Write-Error "Setup EXE is unexpectedly small ($exeSize bytes)."
+            exit 1
+          }
+
+      - name: 11. Upload Standard Windows Setup (.EXE) Artifact
+        if: success() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: PCControlUltimate-win-x64-Release
+          name: PCControlUltimate-Setup-EXE-x64-v2.5
+          path: artifacts/installer/PCControlUltimate_Setup_x64_v2.5.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 12. Upload Portable Edition (.ZIP) Artifact
+        if: success() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PCControlUltimate-Portable-ZIP-x64-v2.5
           path: |
-            artifacts/PCControlUltimate-win-x64-Release.zip
+            artifacts/PCControlUltimate-Portable-win-x64-v2.5.zip
             **/TestResults/*.trx
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
+
+      - name: 13. Publish GitHub Release with Setup .EXE & Portable .ZIP
+        if: success() && (startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v2.5.0" }
+          $notes = "PC Control Ultimate $tag (feito por Paulo_PK)`n`n- **PCControlUltimate_Setup_x64_v2.5.exe**: Instalador padrao do Windows (assistente Avancar -> Instalar, atalhos e desinstalador oficial).`n- **PCControlUltimate-Portable-win-x64-v2.5.zip**: Versao Portatil sem instalacao (extraia e abra PCControlUltimate.App.exe; dados salvos em PortableData\)."
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag `
+              "artifacts/installer/PCControlUltimate_Setup_x64_v2.5.exe" `
+              "artifacts/PCControlUltimate-Portable-win-x64-v2.5.zip" `
+              --clobber
+          } else {
+            gh release create $tag `
+              "artifacts/installer/PCControlUltimate_Setup_x64_v2.5.exe" `
+              "artifacts/PCControlUltimate-Portable-win-x64-v2.5.zip" `
+              --title "PC Control Ultimate $tag" `
+              --notes $notes
+          }

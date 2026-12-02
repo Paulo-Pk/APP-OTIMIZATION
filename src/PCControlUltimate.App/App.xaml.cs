@@ -31,19 +31,18 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        string logDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PCControlUltimate",
-            "Logs"
-        );
-        Directory.CreateDirectory(logDir);
+        AppRuntimePaths.Initialize(e.Args);
+        string logDir = AppRuntimePaths.LogsDirectory;
 
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Information()
             .WriteTo.File(Path.Combine(logDir, "wpf_app.log"), rollingInterval: RollingInterval.Day)
             .CreateLogger();
 
-        Log.Information("PC Control Ultimate v2.5.0 starting up...");
+        Log.Information(
+            "PC Control Ultimate v2.5.0 starting up in {Mode} mode (DataRoot: {DataRoot})...",
+            AppRuntimePaths.IsPortable ? "Portable" : "Installed",
+            AppRuntimePaths.DataRoot);
 
         ShutdownMode = ShutdownMode.OnMainWindowClose;
         DispatcherUnhandledException += (_, args) =>
@@ -54,7 +53,7 @@ public partial class App : Application
 
         try
         {
-            _databaseService = new DatabaseService();
+            _databaseService = new DatabaseService(AppRuntimePaths.DatabasePath);
             try
             {
                 await _databaseService.InitializeAndVerifyAsync();

@@ -19,28 +19,27 @@ import {
   Code2,
   Globe,
 } from 'lucide-react';
-import { TabId } from '../types';
+import { TabId, HardwareTelemetry } from '../types';
 import { useI18n } from '../i18n';
+import { isDesktopApp } from '../services/nativeBridge';
 
 interface SidebarProps {
   currentTab: TabId;
   onSelectTab: (tab: TabId) => void;
   appliedTweaksCount: number;
-}
-
-interface NavItem {
-  id: TabId;
-  labelKey: string;
-  icon: React.ElementType;
-  badge?: string;
+  ramTelemetry?: HardwareTelemetry['ram'];
+  isAgentConnected?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
   onSelectTab,
   appliedTweaksCount,
+  ramTelemetry,
+  isAgentConnected = false,
 }) => {
   const { language, setLanguage, t } = useI18n();
+  const desktopMode = isDesktopApp();
 
   const navItems: { id: TabId; label: string; icon: React.ElementType; badge?: string }[] = [
     { id: 'dashboard', label: t.navigation.dashboard, icon: LayoutDashboard },
@@ -85,12 +84,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: Brain,
       badge: 'Gemini AI',
     },
-    {
-      id: 'dotnet-solution',
-      label: t.navigation.dotnetSolution,
-      icon: Code2,
-      badge: 'C# .NET 10',
-    },
+    ...(!desktopMode
+      ? [
+          {
+            id: 'dotnet-solution' as TabId,
+            label: t.navigation.dotnetSolution,
+            icon: Code2,
+            badge: 'C# .NET 10',
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -178,10 +181,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         <div className="flex items-center justify-between text-slate-400">
           <span>{t.navigation.ramUsage}</span>
-          <span className="font-mono text-slate-300">35.6% (11.4 / 32 GB)</span>
+          <span className="font-mono text-slate-300">
+            {isAgentConnected && ramTelemetry && ramTelemetry.totalGB > 0
+              ? `${ramTelemetry.percentage.toFixed(1)}% (${ramTelemetry.usedGB.toFixed(1)} / ${ramTelemetry.totalGB.toFixed(0)} GB)`
+              : 'Aguardando agente'}
+          </span>
         </div>
         <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-          <div className="bg-purple-500 h-full w-[35.6%]" />
+          <div
+            className="bg-purple-500 h-full transition-all duration-300"
+            style={{
+              width:
+                isAgentConnected && ramTelemetry && ramTelemetry.totalGB > 0
+                  ? `${Math.min(100, Math.max(0, ramTelemetry.percentage))}%`
+                  : '0%',
+            }}
+          />
         </div>
 
         <div className="pt-2 mt-1 border-t border-slate-800/70 text-center">

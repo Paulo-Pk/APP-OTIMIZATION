@@ -12,6 +12,25 @@ export interface NativeAgentStatus {
 const LOCAL_AGENT_PORT = 52194;
 const LOCAL_AGENT_URL = `http://127.0.0.1:${LOCAL_AGENT_PORT}`;
 
+/**
+ * Returns true when running inside the installed Windows desktop app (WPF + WebView2).
+ * Keeps web-only download/source buttons hidden in the installed desktop executable
+ * while leaving them accessible in the browser preview.
+ */
+export function isDesktopApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  const win = window as unknown as {
+    __PCCONTROL_AGENT_TOKEN__?: string;
+    chrome?: { webview?: unknown };
+  };
+  return (
+    host === 'app.pccontrol.local' ||
+    Boolean(win.__PCCONTROL_AGENT_TOKEN__) ||
+    Boolean(win.chrome?.webview)
+  );
+}
+
 class NativeBridgeService {
   private agentStatus: NativeAgentStatus = {
     isConnected: false,
@@ -68,13 +87,12 @@ class NativeBridgeService {
   private async fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
     const path = new URL(url).pathname;
     const timeoutMs =
-      path === '/api/software/install' ? 5 * 60 * 1000 :
+      path === '/api/software/install' || path === '/api/software/upgrade' || path === '/api/software/uninstall' ? 5 * 60 * 1000 :
       path === '/api/presentmon/capture' ? 135 * 1000 :
-      path === '/api/debloat/purge' ? 120 * 1000 :
-      path === '/api/debloat/scan' || path === '/api/snapshot/create' || path === '/api/snapshot/restore' || path === '/api/diagnostics/repair' ? 60 * 1000 :
-      path === '/api/drivers' || path === '/api/games/discover' ? 45 * 1000 :
-      path === '/api/network/throughput' ? 45 * 1000 :
-      path === '/api/network/game-targets' || path === '/api/network/diagnostics' || path === '/api/tweaks/inspect' || path === '/api/diagnostics/system-doctor' ? 30 * 1000 :
+      path === '/api/debloat/purge' || path === '/api/cleaner/purge-extended' || path === '/api/cleaner/delete-selected' || path === '/api/disk/analyze' || path === '/api/disk/duplicates' ? 120 * 1000 :
+      path === '/api/debloat/scan' || path === '/api/cleaner/extended-scan' || path === '/api/cleaner/preview' || path === '/api/software/upgrades' || path === '/api/snapshot/create' || path === '/api/snapshot/restore' || path === '/api/diagnostics/repair' ? 60 * 1000 :
+      path === '/api/drivers' || path === '/api/games/discover' || path === '/api/software/installed' || path === '/api/security/posture' || path === '/api/disk/smart' || path === '/api/network/throughput' || path === '/api/network/game-targets' || path === '/api/network/diagnostics' ? 45 * 1000 :
+      path === '/api/tweaks/inspect' || path === '/api/diagnostics/system-doctor' || path === '/api/processes/monitor' || path === '/api/startup/list' || path === '/api/privacy/inspect' ? 30 * 1000 :
       15 * 1000;
 
     // Keep the deadline active while the caller consumes the response body,
@@ -661,13 +679,18 @@ class NativeBridgeService {
   public async runRealNetworkDiagnostics(): Promise<any | null> {
     if (!this.agentStatus.isConnected) return null;
 
-    try {
-      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/network/diagnostics`, {
-        headers: this.getAuthHeaders(),
-      });
-      if (res.ok) return await res.json();
-    } catch {
-      // unavailable
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/network/diagnostics`, {
+          headers: this.getAuthHeaders(),
+        });
+        if (res.ok) return await res.json();
+      } catch {
+        // retry once on transient timeout/reset
+      }
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
     }
     return null;
   }
@@ -1008,6 +1031,242 @@ class NativeBridgeService {
         error: err?.message || 'Falha ao executar ferramenta de reparo no agente Windows.',
       };
     }
+  }
+
+  public async startDesktopGoogleAuth(authBaseUrl?: string): Promise<{
+    success: boolean;
+    state?: string;
+    launchUrl?: string;
+    browserLaunched?: boolean;
+    error?: string;
+  }> {
+    if (!this.agentStatus.isConnected) {
+      return { success: false, error: 'AGENT_DISCONNECTED' };
+    }
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/auth/google/start`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify(authBaseUrl ? { authBaseUrl } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      return {
+        success: res.ok && data.success === true,
+        state: data.state,
+        launchUrl: data.launchUrl,
+        browserLaunched: Boolean(data.browserLaunched),
+        error: data.error || data.message,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Falha ao iniciar o login Google pelo navegador padrão.',
+      };
+    }
+  }
+
+  public async pollDesktopGoogleAuth(state: string): Promise<{
+    status: 'pending' | 'completed' | 'expired';
+    idToken?: string | null;
+    accessToken?: string | null;
+    email?: string | null;
+    displayName?: string | null;
+    photoURL?: string | null;
+  }> {
+    if (!this.agentStatus.isConnected || !state) {
+      return { status: 'expired' };
+    }
+    try {
+      const res = await this.fetchWithTimeout(
+        `${LOCAL_AGENT_URL}/api/auth/google/poll?state=${encodeURIComponent(state)}`,
+        { headers: this.getAuthHeaders() }
+      );
+      if (!res.ok) return { status: 'expired' };
+      const data = await res.json();
+      return {
+        status: data.status === 'completed' ? 'completed' : data.status === 'pending' ? 'pending' : 'expired',
+        idToken: data.idToken ?? null,
+        accessToken: data.accessToken ?? null,
+        email: data.email ?? null,
+        displayName: data.displayName ?? null,
+        photoURL: data.photoURL ?? null,
+      };
+    } catch {
+      return { status: 'pending' };
+    }
+  }
+
+  // ===== Kudu-Inspired Integrated Capabilities (Blocks A-I) =====
+
+  private async getJson<T>(pathWithQuery: string): Promise<T | null> {
+    if (!this.agentStatus.isConnected) return null;
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}${pathWithQuery}`, {
+        headers: this.getAuthHeaders(),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  private async postJson<T>(path: string, payload: Record<string, unknown>): Promise<{ ok: boolean; data: T | null; error?: string }> {
+    if (!this.agentStatus.isConnected) {
+      return { ok: false, data: null, error: 'Agente Windows desconectado.' };
+    }
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}${path}`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      return {
+        ok: res.ok && (data?.success !== false && data?.Success !== false),
+        data: data as T | null,
+        error: data?.message || data?.Message || data?.error || (!res.ok ? `HTTP ${res.status}` : undefined),
+      };
+    } catch (err: any) {
+      return { ok: false, data: null, error: err?.message || 'Falha de comunicação com o agente Windows.' };
+    }
+  }
+
+  public async scanExtendedCleanerCategories() {
+    return this.getJson<{ success: boolean; categories: any[] }>('/api/cleaner/extended-scan');
+  }
+
+  public async previewCleanerCategory(categoryKey: string, limit = 150) {
+    return this.getJson<{ success: boolean; categoryKey: string; files: any[] }>(
+      `/api/cleaner/preview?category=${encodeURIComponent(categoryKey)}&limit=${limit}`
+    );
+  }
+
+  public async purgeExtendedCleanerCategory(categoryKey: string, userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; receipt: any }>('/api/cleaner/purge-extended', { categoryKey, userConfirmed });
+  }
+
+  public async deleteSelectedCleanerFiles(filePaths: string[], userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; receipt: any }>('/api/cleaner/delete-selected', { filePaths, userConfirmed });
+  }
+
+  public async getCleanerExclusions() {
+    return this.getJson<{ success: boolean; exclusions: string[] }>('/api/cleaner/exclusions');
+  }
+
+  public async updateCleanerExclusion(action: 'add' | 'remove', pattern: string) {
+    return this.postJson<{ success: boolean; exclusions: string[]; error?: string }>('/api/cleaner/exclusions', { action, pattern });
+  }
+
+  public async getCleanupReceipts() {
+    return this.getJson<{ success: boolean; receipts: any[] }>('/api/cleaner/receipts');
+  }
+
+  public async getDiskOverview() {
+    return this.getJson<{ success: boolean; volumes: any[]; history: any[] }>('/api/disk/overview');
+  }
+
+  public async analyzeDiskSpace(rootPath?: string, largeMb = 100) {
+    const query = rootPath ? `?path=${encodeURIComponent(rootPath)}&largeMb=${largeMb}` : `?largeMb=${largeMb}`;
+    return this.getJson<{ success: boolean; report: any }>(`/api/disk/analyze${query}`);
+  }
+
+  public async findDuplicateFiles(rootPath?: string, minMb = 1) {
+    const query = rootPath ? `?path=${encodeURIComponent(rootPath)}&minMb=${minMb}` : `?minMb=${minMb}`;
+    return this.getJson<{ success: boolean; rootPath: string; groups: any[] }>(`/api/disk/duplicates${query}`);
+  }
+
+  public async deleteEmptyFolders(folderPaths: string[], userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; deletedCount: number; errors: string[] }>('/api/disk/delete-empty-folders', { folderPaths, userConfirmed });
+  }
+
+  public async queryDiskSmartHealth() {
+    return this.getJson<{ success: boolean; disks: any[] }>('/api/disk/smart');
+  }
+
+  public async fetchTopProcesses(limit = 35) {
+    return this.getJson<{ success: boolean; processes: any[]; sampledAtUtc: string }>(`/api/processes/monitor?limit=${limit}`);
+  }
+
+  public async terminateProcess(processId: number, processName: string, userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; message: string }>('/api/processes/terminate', { processId, processName, userConfirmed });
+  }
+
+  public async listStartupItems() {
+    return this.getJson<{ success: boolean; items: any[] }>('/api/startup/list');
+  }
+
+  public async setStartupItemState(itemId: string, action: 'disable' | 'restore', userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; message: string }>(`/api/startup/${action}`, { itemId, userConfirmed });
+  }
+
+  public async inspectPrivacySettings() {
+    return this.getJson<{ success: boolean; settings: any[] }>('/api/privacy/inspect');
+  }
+
+  public async mutatePrivacySetting(settingId: string, action: 'apply' | 'restore', userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; message: string }>(`/api/privacy/${action}`, { settingId, userConfirmed });
+  }
+
+  public async auditSecurityPosture() {
+    return this.getJson<{ success: boolean; report: any }>('/api/security/posture');
+  }
+
+  public async getGameModeStatus() {
+    return this.getJson<{ success: boolean; session: any; backgroundCandidates: any[] }>('/api/gamemode/status');
+  }
+
+  public async activateGameMode(gameTitle: string, switchPowerPlan: boolean, userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; session: any; message: string }>('/api/gamemode/activate', { gameTitle, switchPowerPlan, userConfirmed });
+  }
+
+  public async deactivateGameMode() {
+    return this.postJson<{ success: boolean; session: any; message: string }>('/api/gamemode/deactivate', {});
+  }
+
+  public async listInstalledPrograms() {
+    return this.getJson<{ success: boolean; programs: any[] }>('/api/software/installed');
+  }
+
+  public async checkWingetUpgrades() {
+    return this.getJson<{ success: boolean; report: any }>('/api/software/upgrades');
+  }
+
+  public async upgradeWingetPackage(packageId: string, userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; message: string }>('/api/software/upgrade', { packageId, userConfirmed });
+  }
+
+  public async uninstallInstalledProgram(programId: string, userConfirmed: boolean) {
+    return this.postJson<{ success: boolean; message: string }>('/api/software/uninstall', { programId, userConfirmed });
+  }
+
+  public async getUnifiedHistory() {
+    return this.getJson<{ success: boolean; history: any[]; cleanupReceipts: any[] }>('/api/history/unified');
+  }
+
+  public async listScheduledTasks() {
+    return this.getJson<{ success: boolean; tasks: any[] }>('/api/scheduler/tasks');
+  }
+
+  public async saveScheduledTask(task: {
+    taskId?: string;
+    name: string;
+    taskType: string;
+    frequency: string;
+    timeOfDay: string;
+    onlyWhenIdle: boolean;
+    onlyOnAcPower: boolean;
+    userConfirmed: boolean;
+  }) {
+    return this.postJson<{ success: boolean; task: any; message: string }>('/api/scheduler/save', task);
+  }
+
+  public async pauseScheduledTask(taskId: string, paused: boolean) {
+    return this.postJson<{ success: boolean; task: any; message: string }>('/api/scheduler/pause', { taskId, paused });
+  }
+
+  public async deleteScheduledTask(taskId: string) {
+    return this.postJson<{ success: boolean; message: string }>('/api/scheduler/delete', { taskId });
   }
 }
 

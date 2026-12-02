@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   BarChart3,
   Play,
@@ -13,6 +13,7 @@ import {
   runCpuBenchmark,
   runGpuBenchmark,
   runRamBenchmark,
+  detectBrowserHardwareSummary,
   BenchmarkProgress,
 } from '../../services/benchmarkEngine';
 import { useI18n } from '../../i18n';
@@ -25,6 +26,27 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
   telemetry,
 }) => {
   const { t } = useI18n();
+  const browserHw = useMemo(() => detectBrowserHardwareSummary(), []);
+
+  const isPlaceholderName = (name?: string) =>
+    !name ||
+    !name.trim() ||
+    /aguardando|desconectado|n\/d|não identificad|nao identificad|unknown/i.test(name);
+
+  const detectedCpuName = !isPlaceholderName(telemetry.cpu.name)
+    ? telemetry.cpu.name
+    : browserHw.cpuLabel || 'Não identificado';
+
+  const detectedGpuName = !isPlaceholderName(telemetry.gpu.name)
+    ? telemetry.gpu.name
+    : browserHw.gpuLabel || 'Não identificada';
+
+  const detectedRamLabel =
+    telemetry.ram.totalGB > 0
+      ? `${telemetry.ram.totalGB} GB${telemetry.ram.type && telemetry.ram.type !== 'Não informado' ? ' ' + telemetry.ram.type : ''}`
+      : browserHw.ramHintGB
+      ? `~${browserHw.ramHintGB} GB (estimativa navegador)`
+      : 'Não identificada';
 
   // Start empty — records are only populated after a user actually runs a test
   const [records, setRecords] = useState<BenchmarkRecord[]>([]);
@@ -48,7 +70,7 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
         score: result.score,
         metric: t.benchmarks.metricIpc,
         date: t.benchmarks.justNow,
-        hardware: telemetry.cpu.name || t.common.sensorNotAvailable,
+        hardware: detectedCpuName,
         durationMs: Math.round(result.durationMs),
         cpuTempPeak: telemetry.cpu.temperature > 0 ? Math.round(telemetry.cpu.temperature) : 0,
         gpuTempPeak: telemetry.gpu.temperature > 0 ? Math.round(telemetry.gpu.temperature) : 0,
@@ -73,7 +95,7 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
         score: result.score,
         metric: 'FPS de renderização',
         date: t.benchmarks.justNow,
-        hardware: telemetry.gpu.name || t.common.sensorNotAvailable,
+        hardware: !isPlaceholderName(telemetry.gpu.name) ? telemetry.gpu.name : (result.rendererName || detectedGpuName),
         durationMs: Math.round(result.durationMs),
         cpuTempPeak: telemetry.cpu.temperature > 0 ? Math.round(telemetry.cpu.temperature) : 0,
         gpuTempPeak: telemetry.gpu.temperature > 0 ? Math.round(telemetry.gpu.temperature) : 0,
@@ -81,7 +103,7 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
       };
       setRecords((prev) => [newRecord, ...prev]);
     } catch (error) {
-      setTestError(error instanceof Error ? error.message : 'Não foi possível concluir o teste da placa de vídeo. Verifique se o navegador permite WebGL2.');
+      setTestError(error instanceof Error ? error.message : 'Não foi possível concluir o teste da placa de vídeo. Verifique se o ambiente permite WebGL.');
     } finally {
       setActiveTest(null);
     }
@@ -98,10 +120,7 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
         score: result.score,
         metric: 'MB/s Throughput',
         date: t.benchmarks.justNow,
-        hardware:
-          telemetry.ram.totalGB > 0
-            ? `${telemetry.ram.totalGB}GB ${telemetry.ram.type}`
-            : t.common.sensorNotAvailable,
+        hardware: detectedRamLabel,
         durationMs: Math.round(result.durationMs),
         cpuTempPeak: telemetry.cpu.temperature > 0 ? Math.round(telemetry.cpu.temperature) : 0,
         gpuTempPeak: telemetry.gpu.temperature > 0 ? Math.round(telemetry.gpu.temperature) : 0,
@@ -110,6 +129,86 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
       setRecords((prev) => [newRecord, ...prev]);
     } catch (error) {
       setTestError(error instanceof Error ? error.message : 'Não foi possível concluir o teste de memória.');
+    } finally {
+      setActiveTest(null);
+    }
+  };
+
+  const handleRunAll = async () => {
+    setActiveTest('CPU + GPU + RAM');
+    setTestError(null);
+    const completed: BenchmarkRecord[] = [];
+    const errors: string[] = [];
+    const now = () => t.benchmarks.justNow;
+    const cpuTemp = telemetry.cpu.temperature > 0 ? Math.round(telemetry.cpu.temperature) : 0;
+    const gpuTemp = telemetry.gpu.temperature > 0 ? Math.round(telemetry.gpu.temperature) : 0;
+
+    try {
+      try {
+        const result = await runCpuBenchmark(setProgressState);
+        completed.push({
+          id: `bm-cpu-${Date.now()}`,
+          type: 'CPU',
+          score: result.score,
+          metric: t.benchmarks.metricIpc,
+          date: now(),
+          hardware: detectedCpuName,
+          durationMs: Math.round(result.durationMs),
+          cpuTempPeak: cpuTemp,
+          gpuTempPeak: gpuTemp,
+          notes: `${result.details} (Teste Sintético JavaScript/V8)`,
+        });
+      } catch (error) {
+        errors.push(`CPU: ${error instanceof Error ? error.message : 'falha no teste'}`);
+      }
+
+      try {
+        const result = await runGpuBenchmark(setProgressState);
+        completed.push({
+          id: `bm-gpu-${Date.now()}`,
+          type: 'GPU',
+          score: result.score,
+          metric: 'FPS de renderização',
+          date: now(),
+          hardware: !isPlaceholderName(telemetry.gpu.name) ? telemetry.gpu.name : (result.rendererName || detectedGpuName),
+          durationMs: Math.round(result.durationMs),
+          cpuTempPeak: cpuTemp,
+          gpuTempPeak: gpuTemp,
+          notes: result.details,
+        });
+      } catch (error) {
+        errors.push(`GPU: ${error instanceof Error ? error.message : 'falha no teste'}`);
+      }
+
+      try {
+        const result = await runRamBenchmark(setProgressState);
+        completed.push({
+          id: `bm-ram-${Date.now()}`,
+          type: 'RAM',
+          score: result.score,
+          metric: 'MB/s Throughput',
+          date: now(),
+          hardware: detectedRamLabel,
+          durationMs: Math.round(result.durationMs),
+          cpuTempPeak: cpuTemp,
+          gpuTempPeak: gpuTemp,
+          notes: `${result.details} (Teste Sintético ArrayBuffer)`,
+        });
+      } catch (error) {
+        errors.push(`RAM: ${error instanceof Error ? error.message : 'falha no teste'}`);
+      }
+
+      if (completed.length > 0) {
+        setRecords((previous) => [...completed, ...previous]);
+      }
+      if (errors.length > 0) {
+        setTestError(`Bateria parcial: ${completed.length}/3 testes concluídos. ${errors.join(' | ')}`);
+      }
+      setProgressState({
+        status: completed.length === 3 ? 'completed' : 'idle',
+        progress: completed.length === 3 ? 100 : 0,
+        currentTest: completed.length === 3 ? 'Bateria CPU, GPU e RAM concluída' : 'Bateria finalizada com limitações',
+      });
     } finally {
       setActiveTest(null);
     }
@@ -133,12 +232,12 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => handleRunCpu()}
+            onClick={() => void handleRunAll()}
             disabled={isRunning}
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 disabled:opacity-50"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>{t.benchmarks.runBenchmark}</span>
+            <span>Executar bateria completa</span>
           </button>
         </div>
       </div>
@@ -151,7 +250,7 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
             Como os testes funcionam
           </div>
           <p className="text-slate-400 leading-relaxed text-[11px]">
-            O teste de GPU renderiza uma cena gráfica usando a aceleração disponível no navegador e mede os quadros por segundo. O resultado é uma comparação sintética, não substitui um benchmark profissional de jogos ou 3D.
+            A bateria executa testes sintéticos separados de CPU, GPU (WebGL) e RAM (ArrayBuffer). Não grava no disco nem altera configurações do Windows. A temperatura exibida no histórico é uma leitura pontual do sensor, não o pico térmico medido durante o teste. Os resultados dependem do navegador e não substituem benchmarks profissionais.
           </p>
         </div>
       </div>
@@ -159,17 +258,20 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="rounded-xl border border-purple-500/30 bg-gradient-to-br from-[#171329] to-[#0f121b] p-4">
           <div className="text-[10px] font-bold uppercase tracking-wider text-purple-300">Processador detectado</div>
-          <div className="mt-2 text-sm font-bold text-white truncate">{telemetry.cpu.name || 'Não identificado'}</div>
-          <div className="mt-1 text-[11px] text-slate-400">Temperatura atual: {telemetry.cpu.temperature > 0 ? telemetry.cpu.temperature.toFixed(1) + '°C' : 'N/D'}</div>
+          <div className="mt-2 text-sm font-bold text-white truncate" title={detectedCpuName}>{detectedCpuName}</div>
+          <div className="mt-1 text-[11px] text-slate-400">
+            Temperatura atual: {telemetry.cpu.temperature > 0 ? telemetry.cpu.temperature.toFixed(1) + '°C' : 'N/D'}
+            {telemetry.cpu.cores > 0 ? ` · ${telemetry.cpu.cores}C/${telemetry.cpu.threads}T` : browserHw.cpuThreads > 0 ? ` · ${browserHw.cpuThreads} threads` : ''}
+          </div>
         </div>
         <div className="rounded-xl border border-rose-500/30 bg-gradient-to-br from-[#21131a] to-[#0f121b] p-4">
           <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300">Placa de vídeo detectada</div>
-          <div className="mt-2 text-sm font-bold text-white truncate">{telemetry.gpu.name || 'Não identificada'}</div>
+          <div className="mt-2 text-sm font-bold text-white truncate" title={detectedGpuName}>{detectedGpuName}</div>
           <div className="mt-1 text-[11px] text-slate-400">Temperatura: {telemetry.gpu.temperature > 0 ? telemetry.gpu.temperature.toFixed(1) + '°C' : 'N/D'} · Uso: {telemetry.gpu.utilization > 0 ? telemetry.gpu.utilization.toFixed(0) + '%' : 'N/D'}</div>
         </div>
         <div className="rounded-xl border border-cyan-500/30 bg-gradient-to-br from-[#10202a] to-[#0f121b] p-4">
           <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">Memória RAM</div>
-          <div className="mt-2 text-sm font-bold text-white">{telemetry.ram.totalGB > 0 ? telemetry.ram.totalGB + ' GB' : 'Não identificada'}</div>
+          <div className="mt-2 text-sm font-bold text-white truncate">{detectedRamLabel}</div>
           <div className="mt-1 text-[11px] text-slate-400">Em uso: {telemetry.ram.usedGB > 0 ? telemetry.ram.usedGB.toFixed(1) + ' GB' : 'N/D'}</div>
         </div>
       </div>
@@ -333,7 +435,7 @@ export const BenchmarkCenterView: React.FC<BenchmarkCenterViewProps> = ({
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[9px] uppercase">
-                      {t.benchmarks.peakTemp}
+                      Temperatura registrada
                     </span>
                     <span className="text-slate-300">
                       {r.cpuTempPeak > 0

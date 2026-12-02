@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   TabId,
   SystemTweak,
@@ -40,6 +40,9 @@ import { DotnetSolutionView } from './components/views/DotnetSolutionView';
 // Modals
 import { BoostConfirmModal } from './components/modals/BoostConfirmModal';
 import { GameProfileModal } from './components/modals/GameProfileModal';
+import { UserProfileModal } from './components/modals/UserProfileModal';
+import { DesktopGoogleAuthBridge } from './components/DesktopGoogleAuthBridge';
+import { UserProfileProvider } from './contexts/UserProfileContext';
 
 interface NotificationState {
   type: 'error' | 'success' | 'warning';
@@ -48,6 +51,64 @@ interface NotificationState {
 }
 
 export default function App() {
+  // Dedicated browser OAuth callback handoff for the installed Windows desktop app
+  const desktopAuthParams = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('desktop_auth') === '1' && params.get('state')) {
+      const parsedPort = Number(params.get('port') || '52194');
+      return {
+        state: params.get('state') || '',
+        port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 52194,
+      };
+    }
+    return null;
+  }, []);
+
+  if (desktopAuthParams) {
+    return (
+      <DesktopGoogleAuthBridge
+        stateToken={desktopAuthParams.state}
+        agentPort={desktopAuthParams.port}
+      />
+    );
+  }
+
+  return <PCControlMainApp />;
+}
+
+const MANUAL_GAMES_STORAGE_KEY = 'pc_control_manual_games_v1';
+
+function normalizeLauncherPlatform(launcher: string): GameProfile['platform'] {
+  const allowed: GameProfile['platform'][] = [
+    'Steam',
+    'Epic',
+    'Epic Games',
+    'Riot Games',
+    'Battle.net',
+    'Rockstar Games',
+    'Xbox',
+    'Xbox / Microsoft Store',
+    'GOG',
+    'Ubisoft Connect',
+    'EA app',
+    'Manual',
+  ];
+  const exact = allowed.find((item) => item.toLowerCase() === launcher.toLowerCase());
+  if (exact) return exact;
+  if (/riot/i.test(launcher)) return 'Riot Games';
+  if (/battle\.?net|blizzard/i.test(launcher)) return 'Battle.net';
+  if (/rockstar/i.test(launcher)) return 'Rockstar Games';
+  if (/xbox|microsoft/i.test(launcher)) return 'Xbox / Microsoft Store';
+  if (/epic/i.test(launcher)) return 'Epic Games';
+  if (/ubisoft/i.test(launcher)) return 'Ubisoft Connect';
+  if (/ea\b|electronic\s+arts/i.test(launcher)) return 'EA app';
+  if (/gog/i.test(launcher)) return 'GOG';
+  if (/steam/i.test(launcher)) return 'Steam';
+  return 'Manual';
+}
+
+function PCControlMainApp() {
   const { t } = useI18n();
   const [currentTab, setCurrentTab] = useState<TabId>('dashboard');
   const [telemetry, setTelemetry] = useState(initialHardwareTelemetry);
@@ -63,6 +124,17 @@ export default function App() {
     }))
   );
   const [games, setGames] = useState<GameProfile[]>([]);
+  const [manualGames, setManualGames] = useState<GameProfile[]>(() => {
+    try {
+      const saved = localStorage.getItem(MANUAL_GAMES_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [isScanningGames, setIsScanningGames] = useState(false);
+  const gameDiscoveryInFlight = useRef(false);
   const [agentStatus, setAgentStatus] = useState<NativeAgentStatus>(nativeBridge.getStatus());
 
   // Restore records: strictly no fake entries. Loaded from local storage or empty.
@@ -207,10 +279,15 @@ export default function App() {
         if (real) {
           setTelemetry(real);
         }
+      } catch (error) {
+        // A temporary sensor/agent failure must not create an unhandled rejection
+        // from the polling timer or stop future telemetry refresh attempts.
+        console.warn('Falha temporária ao atualizar a telemetria do hardware:', error);
       } finally {
         telemetryRefreshInFlight = false;
       }
-    }, 2000);
+    // Atualiza os sensores reais a cada segundo, sem sobrepor consultas lentas.
+    }, 1000);
 
     return () => {
       unsubscribe();
@@ -220,24 +297,99 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!agentStatus.isConnected) { setGames([]); return; }
-    let cancelled = false;
-    nativeBridge.discoverInstalledGames().then((found) => {
-      if (cancelled || !found) return;
+    try {
+      localStorage.setItem(MANUAL_GAMES_STORAGE_KEY, JSON.stringify(manualGames));
+    } catch (e) {
+      console.warn('Failed to persist manual games:', e);
+    }
+  }, [manualGames]);
+
+  const refreshInstalledGames = useCallback(async () => {
+    if (!nativeBridge.getStatus().isConnected) {
+      setGames([]);
+      return;
+    }
+    if (gameDiscoveryInFlight.current) return;
+    gameDiscoveryInFlight.current = true;
+    setIsScanningGames(true);
+    try {
+      const found = await nativeBridge.discoverInstalledGames();
+      if (!found) return;
       const mapped: GameProfile[] = found
         .filter((game) => game.isInstalled && game.title && !/\b(dlcs?|expansions?(?:\s+pack)?|season\s+pass|add[- ]?ons?|content\s+pack|soundtracks?|original\s+soundtrack|ost|supporter\s+pack|upgrade\s+pack|cosmetic\s+pack|bonus\s+content|artbook|demo|playtest|dedicated\s+server|server\s+tools|workshop\s+tools|test\s+server|public\s+test|test\s+application|sdk|editor|mod\s+tools|redistributables?|runtimes?)\b/i.test(game.title))
         .map((game, index) => ({
-          id: `installed-${game.launcher.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${game.appId || index}`,
+          id: `installed-${game.launcher.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${game.appId || index}`,
           title: game.title,
-          platform: (["Steam", "Epic", "Epic Games", "Xbox", "GOG", "Ubisoft Connect", "EA app"].includes(game.launcher) ? game.launcher : "Manual") as GameProfile["platform"],
-          executablePath: game.executablePath || "", coverImage: game.launcher === 'Steam' && /^\d+$/.test(game.appId) ? `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_600x900.jpg` : '',
-          processPriority: "Normal", cpuAffinity: "Todos", gpuPreference: "Alto Desempenho", powerProfile: "Equilibrado",
-          monitorFps: true, monitorTemps: true, boostEnabled: false,
+          platform: normalizeLauncherPlatform(game.launcher),
+          executablePath: game.executablePath || game.installLocation || '',
+          coverImage: game.launcher === 'Steam' && /^\d+$/.test(game.appId) ? `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_600x900.jpg` : '',
+          processPriority: 'Normal',
+          cpuAffinity: 'Todos',
+          gpuPreference: 'Alto Desempenho',
+          powerProfile: 'Equilibrado',
+          monitorFps: true,
+          monitorTemps: true,
+          boostEnabled: false,
         }));
-      setGames(mapped);
+      setGames((previous) => mapped.map((detected) => {
+        const existing = previous.find((game) => game.id === detected.id);
+        if (!existing) return detected;
+        return {
+          ...detected,
+          processPriority: existing.processPriority,
+          cpuAffinity: existing.cpuAffinity,
+          gpuPreference: existing.gpuPreference,
+          powerProfile: existing.powerProfile,
+          monitorFps: existing.monitorFps,
+          monitorTemps: existing.monitorTemps,
+          boostEnabled: existing.boostEnabled,
+          averageFps: existing.averageFps,
+          lastPlayed: existing.lastPlayed,
+        };
+      }));
+    } catch (error) {
+      console.warn('Falha temporária ao atualizar a lista de jogos instalados:', error);
+    } finally {
+      gameDiscoveryInFlight.current = false;
+      setIsScanningGames(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!agentStatus.isConnected) {
+      setGames([]);
+      return;
+    }
+    void refreshInstalledGames();
+    const discoveryInterval = setInterval(() => void refreshInstalledGames(), 60000);
+    return () => {
+      clearInterval(discoveryInterval);
+    };
+  }, [agentStatus.isConnected, refreshInstalledGames]);
+
+  const allGames = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: GameProfile[] = [];
+    for (const g of [...games, ...manualGames]) {
+      const key = `${g.title.trim().toLowerCase()}|${g.platform.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(g);
+    }
+    return combined;
+  }, [games, manualGames]);
+
+  const handleAddManualGame = (newGame: GameProfile) => {
+    setManualGames((prev) => [newGame, ...prev]);
+    setNotification({
+      type: 'success',
+      message: `${newGame.title} adicionado à sua biblioteca local de jogos.`,
     });
-    return () => { cancelled = true; };
-  }, [agentStatus.isConnected]);
+  };
+
+  const handleRemoveManualGame = (gameId: string) => {
+    setManualGames((prev) => prev.filter((g) => g.id !== gameId));
+  };
 
   // Toggle single tweak with authentic Windows Registry catalog verification
   const handleToggleTweak = async (id: string) => {
@@ -717,9 +869,10 @@ export default function App() {
 
   const handleSaveGameProfile = (updated: GameProfile) => {
     setGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+    setManualGames((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
     setNotification({
-      type: 'success',
-      message: `${updated.title}: Perfil de afinidade e prioridade salvo com sucesso.`,
+      type: 'warning',
+      message: `${updated.title}: preferências guardadas apenas nesta sessão. Elas ainda não foram aplicadas ao processo do jogo ou ao plano de energia do Windows.`,
     });
   };
 
@@ -736,211 +889,206 @@ export default function App() {
   const pendingTweaks = tweaks.filter((tweak) => !tweak.isApplied && tweak.canApply === true);
 
   return (
-    <div className="flex flex-col h-screen bg-[#07090e] text-slate-100 font-sans overflow-hidden select-none">
-      <Header
-        currentTab={currentTab}
-        onNavigate={setCurrentTab}
-        onOpenBoostModal={() => setIsBoostModalOpen(true)}
-        isSimulatedMode={!agentStatus.isConnected}
-        onDownloadSolution={handleDownloadSolution}
-        overallScore={telemetry.overallScore}
-      />
-
-      <div className="flex-1 flex overflow-hidden relative">
-        <Sidebar
+    <UserProfileProvider>
+      <div className="flex flex-col h-screen bg-[#07090e] text-slate-100 font-sans overflow-hidden select-none">
+        <Header
           currentTab={currentTab}
-          onSelectTab={setCurrentTab}
-          appliedTweaksCount={appliedTweaksCount}
+          onNavigate={setCurrentTab}
+          onOpenBoostModal={() => setIsBoostModalOpen(true)}
+          isSimulatedMode={!agentStatus.isConnected}
+          onDownloadSolution={handleDownloadSolution}
+          overallScore={telemetry.overallScore}
+          onNotify={setNotification}
         />
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6 bg-[#080a11]">
-          {notification && (
-            <div
-              className={`mb-5 p-4 rounded-xl border flex items-start justify-between gap-3 text-xs animate-scale-in shadow-xl ${
-                notification.type === 'error'
-                  ? 'bg-[#1e1115] border-rose-500/60 text-rose-200'
-                  : notification.type === 'warning'
-                  ? 'bg-[#221c11] border-amber-500/60 text-amber-200'
-                  : 'bg-[#101c18] border-emerald-500/60 text-emerald-200'
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                {notification.type === 'error' ? (
-                  <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                ) : notification.type === 'warning' ? (
-                  <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                ) : (
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                )}
-                <div className="space-y-1">
-                  {notification.title && (
-                    <div className="font-bold text-sm text-white">
-                      {notification.title}
-                    </div>
-                  )}
-                  <p className="leading-relaxed">{notification.message}</p>
-                  {notification.type === 'error' && !agentStatus.isConnected && (
-                    <div className="pt-2 flex items-center gap-3">
-                      <button
-                        onClick={() => setCurrentTab('dotnet-solution')}
-                        className="px-3 py-1 rounded bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-400/40 text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1.5"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                        <span>Ver Código do Agente C# .NET 10</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
+        <div className="flex-1 flex overflow-hidden relative">
+          <Sidebar
+            currentTab={currentTab}
+            onSelectTab={setCurrentTab}
+            appliedTweaksCount={appliedTweaksCount}
+            ramTelemetry={telemetry.ram}
+            isAgentConnected={agentStatus.isConnected}
+          />
 
-              <button
-                onClick={() => setNotification(null)}
-                className="text-slate-400 hover:text-white font-bold text-base cursor-pointer shrink-0"
+          <main className="flex-1 overflow-y-auto p-4 lg:p-6 bg-[#080a11]">
+            {notification && (
+              <div
+                className={`mb-5 p-4 rounded-xl border flex items-start justify-between gap-3 text-xs animate-scale-in shadow-xl ${
+                  notification.type === 'error'
+                    ? 'bg-[#1e1115] border-rose-500/60 text-rose-200'
+                    : notification.type === 'warning'
+                    ? 'bg-[#221c11] border-amber-500/60 text-amber-200'
+                    : 'bg-[#101c18] border-emerald-500/60 text-emerald-200'
+                }`}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+                <div className="flex items-start gap-3">
+                  {notification.type === 'error' ? (
+                    <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                  ) : notification.type === 'warning' ? (
+                    <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="space-y-1">
+                    {notification.title && (
+                      <div className="font-bold text-sm text-white">
+                        {notification.title}
+                      </div>
+                    )}
+                    <p className="leading-relaxed">{notification.message}</p>
+                    {notification.type === 'error' && !agentStatus.isConnected && (
+                      <div className="pt-2 flex items-center gap-3">
+                        <button
+                          onClick={() => setCurrentTab('dotnet-solution')}
+                          className="px-3 py-1 rounded bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-400/40 text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1.5"
+                        >
+                          <Terminal className="w-3.5 h-3.5" />
+                          <span>Ver Código do Agente C# .NET 10</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
 
-          {currentTab === 'dashboard' && (
-            <DashboardView
-              telemetry={telemetry}
-              onNavigate={setCurrentTab}
-              onOpenBoostModal={() => setIsBoostModalOpen(true)}
-            />
-          )}
+                <button
+                  onClick={() => setNotification(null)}
+                  className="text-slate-400 hover:text-white font-bold text-base cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
-          {currentTab === 'boost-center' && (
-            <BoostCenterView
-              tweaks={tweaks}
-              onToggleTweak={handleToggleTweak}
-              onApplyAllLevel={handleApplyAllLevel}
-              onRestoreAll={handleRestoreAll}
-              onOpenBoostModal={() => setIsBoostModalOpen(true)}
-            />
-          )}
+            {currentTab === 'dashboard' && (
+              <DashboardView
+                telemetry={telemetry}
+                onNavigate={setCurrentTab}
+                onOpenBoostModal={() => setIsBoostModalOpen(true)}
+              />
+            )}
 
-          {currentTab === 'game-center' && (
-            <GameCenterView
-              games={games}
-              onOpenProfileModal={setGameProfileToEdit}
-              onToggleGameBoost={(id) => {
-                setGames((prev) =>
-                  prev.map((g) => (g.id === id ? { ...g, boostEnabled: !g.boostEnabled } : g))
-                );
-              }}
-              onAddCustomGame={() => {
-                const newGame: GameProfile = {
-                  id: `game-${Date.now()}`,
-                  title: 'Custom Game Process',
-                  platform: 'Manual',
-                  executablePath: 'C:\\Games\\Game.exe',
-                  coverImage: '',
-                  processPriority: 'Alta',
-                  cpuAffinity: 'P-Cores Apenas',
-                  gpuPreference: 'Alto Desempenho',
-                  powerProfile: 'Desempenho Máximo PC Control',
-                  monitorFps: true,
-                  monitorTemps: true,
-                  boostEnabled: true,
-                };
-                setGames((prev) => [newGame, ...prev]);
-              }}
-            />
-          )}
+            {currentTab === 'boost-center' && (
+              <BoostCenterView
+                tweaks={tweaks}
+                onToggleTweak={handleToggleTweak}
+                onApplyAllLevel={handleApplyAllLevel}
+                onRestoreAll={handleRestoreAll}
+                onOpenBoostModal={() => setIsBoostModalOpen(true)}
+              />
+            )}
 
-          {currentTab === 'hardware-monitor' && (
-            <HardwareMonitorView telemetry={telemetry} />
-          )}
+            {currentTab === 'game-center' && (
+              <GameCenterView
+                games={allGames}
+                onOpenProfileModal={setGameProfileToEdit}
+                isScanningGames={isScanningGames}
+                onRefreshGames={() => void refreshInstalledGames()}
+                onAddManualGame={handleAddManualGame}
+                onRemoveManualGame={handleRemoveManualGame}
+              />
+            )}
 
-          {currentTab === 'gpu-health' && (
-            <GpuHealthLabView gpu={telemetry.gpu} sensors={telemetry.sensors || []} />
-          )}
+            {currentTab === 'hardware-monitor' && (
+              <HardwareMonitorView telemetry={telemetry} />
+            )}
 
-          {currentTab === 'performance-lab' && (
-            <PerformanceLabView telemetry={telemetry} />
-          )}
+            {currentTab === 'gpu-health' && (
+              <GpuHealthLabView gpu={telemetry.gpu} sensors={telemetry.sensors || []} />
+            )}
 
-          {currentTab === 'benchmarks' && (
-            <BenchmarkCenterView telemetry={telemetry} />
-          )}
+            {currentTab === 'performance-lab' && (
+              <PerformanceLabView telemetry={telemetry} />
+            )}
 
-          {currentTab === 'diagnostics' && (
-            <DiagnosticsView
-              onNavigate={setCurrentTab}
-              onOpenBoostModal={() => setIsBoostModalOpen(true)}
-              onApplyDiagnosticFix={handleApplyDiagnosticFix}
-            />
-          )}
+            {currentTab === 'benchmarks' && (
+              <BenchmarkCenterView telemetry={telemetry} />
+            )}
 
-          {currentTab === 'windows-tweaks' && (
-            <WindowsTweaksView
-              tweaks={tweaks}
-              onToggleTweak={handleToggleTweak}
-              onRestoreAll={handleRestoreAll}
-              onRefreshTweakStates={handleRefreshTweakStates}
-              isRefreshingTweakStates={isRefreshingTweakStates}
-              inspectionSummary={tweakInspectionSummary}
-            />
-          )}
+            {currentTab === 'diagnostics' && (
+              <DiagnosticsView
+                telemetry={telemetry}
+                onNavigate={setCurrentTab}
+                onOpenBoostModal={() => setIsBoostModalOpen(true)}
+                onApplyDiagnosticFix={handleApplyDiagnosticFix}
+              />
+            )}
 
-          {currentTab === 'debloat' && (
-            <DebloatView />
-          )}
+            {currentTab === 'windows-tweaks' && (
+              <WindowsTweaksView
+                tweaks={tweaks}
+                onToggleTweak={handleToggleTweak}
+                onRestoreAll={handleRestoreAll}
+                onRefreshTweakStates={handleRefreshTweakStates}
+                isRefreshingTweakStates={isRefreshingTweakStates}
+                inspectionSummary={tweakInspectionSummary}
+              />
+            )}
 
-          {currentTab === 'network-lab' && (
-            <NetworkLabView />
-          )}
+            {currentTab === 'debloat' && (
+              <DebloatView />
+            )}
 
-          {currentTab === 'game-network-accelerator' && (
-            <GameNetworkAcceleratorView />
-          )}
+            {currentTab === 'network-lab' && (
+              <NetworkLabView />
+            )}
 
-          {currentTab === 'peripherals' && (
-            <PeripheralTestView />
-          )}
+            {currentTab === 'game-network-accelerator' && (
+              <GameNetworkAcceleratorView
+                games={allGames}
+                isScanningGames={isScanningGames}
+                onRefreshGames={() => void refreshInstalledGames()}
+                onNavigate={setCurrentTab}
+              />
+            )}
 
-          {currentTab === 'drivers' && (
-            <DriverCenterView />
-          )}
+            {currentTab === 'peripherals' && (
+              <PeripheralTestView />
+            )}
 
-          {currentTab === 'software-hub' && (
-            <SoftwareHubView />
-          )}
+            {currentTab === 'drivers' && (
+              <DriverCenterView />
+            )}
 
-          {currentTab === 'restore-center' && (
-            <RestoreCenterView
-              restoreItems={restoreItems}
-              onRollbackItem={handleRollbackItem}
-              onRestoreAllPoints={handleRestoreAll}
-              onCreateSnapshot={handleCreateSnapshot}
-            />
-          )}
+            {currentTab === 'software-hub' && (
+              <SoftwareHubView />
+            )}
 
-          {currentTab === 'ai-assistant' && (
-            <AiAssistantView telemetry={telemetry} />
-          )}
+            {currentTab === 'restore-center' && (
+              <RestoreCenterView
+                restoreItems={restoreItems}
+                onRollbackItem={handleRollbackItem}
+                onRestoreAllPoints={handleRestoreAll}
+                onCreateSnapshot={handleCreateSnapshot}
+              />
+            )}
 
-          {currentTab === 'dotnet-solution' && (
-            <DotnetSolutionView onDownloadSolution={handleDownloadSolution} />
-          )}
-        </main>
+            {currentTab === 'ai-assistant' && (
+              <AiAssistantView telemetry={telemetry} />
+            )}
+
+            {currentTab === 'dotnet-solution' && (
+              <DotnetSolutionView onDownloadSolution={handleDownloadSolution} />
+            )}
+          </main>
+        </div>
+
+        <BoostConfirmModal
+          isOpen={isBoostModalOpen}
+          onClose={() => setIsBoostModalOpen(false)}
+          onConfirm={handleConfirmBoost}
+          pendingTweaks={pendingTweaks.slice(0, 8)}
+        />
+
+        <GameProfileModal
+          game={gameProfileToEdit}
+          isOpen={gameProfileToEdit !== null}
+          onClose={() => setGameProfileToEdit(null)}
+          onSave={handleSaveGameProfile}
+        />
+
+        <UserProfileModal />
       </div>
-
-      <BoostConfirmModal
-        isOpen={isBoostModalOpen}
-        onClose={() => setIsBoostModalOpen(false)}
-        onConfirm={handleConfirmBoost}
-        pendingTweaks={pendingTweaks.slice(0, 8)}
-      />
-
-      <GameProfileModal
-        game={gameProfileToEdit}
-        isOpen={gameProfileToEdit !== null}
-        onClose={() => setGameProfileToEdit(null)}
-        onSave={handleSaveGameProfile}
-      />
-    </div>
+    </UserProfileProvider>
   );
 }

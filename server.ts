@@ -29,30 +29,87 @@ async function startServer() {
     });
   }
 
-  // Chunked download endpoints for the compiled Windows x64 package (avoids 32MB proxy response limits)
-  const appPackagePath = path.resolve(__dirname, 'server-assets', 'PCControlUltimate-win-x64-Pronto.zip');
+  // Chunked download endpoints for compiled Windows x64 packages (Installer .EXE or Portable .ZIP)
   const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MiB per chunk
 
-  app.get('/api/app-package/manifest', async (_req: Request, res: Response) => {
-    try {
-      const fs = await import('fs/promises');
-      const stat = await fs.stat(appPackagePath);
-      const totalBytes = stat.size;
-      const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE_BYTES);
-      res.setHeader('Cache-Control', 'no-store');
+  const resolvePrebuiltAsset = async (variant: 'installer' | 'portable') => {
+    const fs = await import('fs/promises');
+    const candidates =
+      variant === 'portable'
+        ? [
+            {
+              file: 'PCControlUltimate-Portable-win-x64-v2.5.zip',
+              mime: 'application/zip',
+              kind: 'zip' as const,
+            },
+          ]
+        : [
+            {
+              file: 'PCControlUltimate_Setup_x64_v2.5.exe',
+              mime: 'application/vnd.microsoft.portable-executable',
+              kind: 'exe' as const,
+            },
+            {
+              file: 'PCControlUltimate-win-x64-Pronto.zip',
+              mime: 'application/zip',
+              kind: 'zip' as const,
+            },
+          ];
+
+    for (const candidate of candidates) {
+      const fullPath = path.resolve(__dirname, 'server-assets', candidate.file);
+      try {
+        const stat = await fs.stat(fullPath);
+        if (stat.isFile() && stat.size > 0) {
+          return {
+            fullPath,
+            filename: candidate.file,
+            mime: candidate.mime,
+            kind: candidate.kind,
+            size: stat.size,
+          };
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+    return null;
+  };
+
+  app.get('/api/app-package/manifest', async (req: Request, res: Response) => {
+    const variant: 'installer' | 'portable' =
+      String(req.query.variant || '').toLowerCase() === 'portable' ? 'portable' : 'installer';
+
+    const asset = await resolvePrebuiltAsset(variant);
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (asset) {
+      const totalChunks = Math.ceil(asset.size / CHUNK_SIZE_BYTES);
       return res.json({
         available: true,
-        filename: 'PCControlUltimate-win-x64-Pronto.zip',
-        totalBytes,
+        variant,
+        kind: asset.kind,
+        mime: asset.mime,
+        filename: asset.filename,
+        totalBytes: asset.size,
         chunkSizeBytes: CHUNK_SIZE_BYTES,
         totalChunks,
-      });
-    } catch {
-      return res.status(404).json({
-        available: false,
-        error: 'Pacote compilado PCControlUltimate-win-x64-Pronto.zip não encontrado no servidor.',
+        githubReleasesUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases',
+        githubActionsUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/actions',
       });
     }
+
+    return res.status(200).json({
+      available: false,
+      variant,
+      reason: 'NOT_BUNDLED_IN_REPO',
+      githubReleasesUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases',
+      githubActionsUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/actions',
+      message:
+        variant === 'portable'
+          ? 'O binário portátil compilado é gerado no Windows (via GitHub Actions ou CRIAR_VERSAO_PORTATIL.bat). Baixe o pacote gerador portátil para criar a pasta sem instalação em 1 clique.'
+          : 'O instalador .EXE compilado é gerado no Windows (via GitHub Actions ou INSTALAR_PC_CONTROL_ULTIMATE.bat com Inno Setup). Baixe o pacote completo para gerar e abrir o assistente Setup .EXE em 1 clique.',
+    });
   });
 
   app.get('/api/app-package/chunk/:index', async (req: Request, res: Response) => {
@@ -61,15 +118,22 @@ async function startServer() {
       if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
         return res.status(400).json({ error: 'Índice de chunk inválido.' });
       }
+      const variant: 'installer' | 'portable' =
+        String(req.query.variant || '').toLowerCase() === 'portable' ? 'portable' : 'installer';
+
+      const asset = await resolvePrebuiltAsset(variant);
+      if (!asset) {
+        return res.status(404).json({ error: 'Pacote binário não encontrado no servidor.' });
+      }
+
       const fs = await import('fs/promises');
-      const stat = await fs.stat(appPackagePath);
       const start = chunkIndex * CHUNK_SIZE_BYTES;
-      if (start >= stat.size) {
+      if (start >= asset.size) {
         return res.status(416).json({ error: 'Chunk fora do intervalo do arquivo.' });
       }
-      const length = Math.min(CHUNK_SIZE_BYTES, stat.size - start);
+      const length = Math.min(CHUNK_SIZE_BYTES, asset.size - start);
       const buffer = Buffer.allocUnsafe(length);
-      const handle = await fs.open(appPackagePath, 'r');
+      const handle = await fs.open(asset.fullPath, 'r');
       try {
         await handle.read(buffer, 0, length, start);
       } finally {
@@ -81,6 +145,99 @@ async function startServer() {
       return res.send(buffer);
     } catch {
       return res.status(500).json({ error: 'Falha ao ler chunk do pacote compilado.' });
+    }
+  });
+
+  // Dynamic complete Windows installable/portable builder bundle (real C# .NET 10 solution + built dist UI + Inno Setup + 1-click scripts)
+  app.get('/api/solution/download-bundle', async (req: Request, res: Response) => {
+    try {
+      const mode: 'installer' | 'portable' =
+        String(req.query.mode || '').toLowerCase() === 'portable' ? 'portable' : 'installer';
+
+      const fs = await import('fs/promises');
+      const JSZipModule = await import('jszip');
+      const JSZip = JSZipModule.default;
+      const zip = new JSZip();
+
+      const excludedDirs = new Set(['bin', 'obj', '.vs', '.git', 'node_modules', 'publish', 'server-assets']);
+
+      const addFileIfExists = async (relPath: string) => {
+        const absPath = path.resolve(__dirname, relPath);
+        try {
+          const stat = await fs.stat(absPath);
+          if (stat.isFile()) {
+            const content = await fs.readFile(absPath);
+            zip.file(relPath.replace(/\\/g, '/'), content);
+          }
+        } catch {
+          // skip optional file if missing
+        }
+      };
+
+      const addDirectoryRecursive = async (relDir: string) => {
+        const absDir = path.resolve(__dirname, relDir);
+        let entries;
+        try {
+          entries = await fs.readdir(absDir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (excludedDirs.has(entry.name)) continue;
+          const childRel = path.join(relDir, entry.name);
+          if (entry.isDirectory()) {
+            await addDirectoryRecursive(childRel);
+          } else if (entry.isFile()) {
+            const content = await fs.readFile(path.resolve(__dirname, childRel));
+            zip.file(childRel.replace(/\\/g, '/'), content);
+          }
+        }
+      };
+
+      // Root files (1-click Windows Setup EXE builder, 1-click Portable builder, guide, solution file)
+      await addFileIfExists('INSTALAR_PC_CONTROL_ULTIMATE.bat');
+      await addFileIfExists('CRIAR_VERSAO_PORTATIL.bat');
+      await addFileIfExists('LEIA_ME_INSTALACAO.txt');
+      await addFileIfExists('PCControlUltimate.sln');
+      await addFileIfExists('README.md');
+
+      // Scripts & Inno Setup installer
+      await addDirectoryRecursive('scripts');
+      await addDirectoryRecursive('installer');
+
+      // All real C# .NET 10 projects under src/PCControlUltimate.*
+      const srcEntries = await fs.readdir(path.resolve(__dirname, 'src'), { withFileTypes: true });
+      for (const entry of srcEntries) {
+        if (entry.isDirectory() && entry.name.startsWith('PCControlUltimate.')) {
+          await addDirectoryRecursive(path.join('src', entry.name));
+        }
+      }
+
+      // Automated xUnit tests
+      await addDirectoryRecursive('tests');
+
+      // Prebuilt React UI dist/ so dotnet publish embeds wwwroot/ without requiring Node.js on Windows
+      await addDirectoryRecursive('dist');
+
+      const zipBuffer = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
+      });
+
+      const downloadName =
+        mode === 'portable'
+          ? 'PCControlUltimate-Portatil-Builder-Windows.zip'
+          : 'PCControlUltimate-Instalador-EXE-Builder-Windows.zip';
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(zipBuffer);
+    } catch (err) {
+      console.error('[PC CONTROL ULTIMATE] Failed to build solution bundle ZIP:', err);
+      return res.status(500).json({ error: 'Falha ao gerar o pacote de instalação Windows.' });
     }
   });
 
@@ -122,100 +279,140 @@ async function startServer() {
       lol: { id: 'game-lol', server: 'League of Legends · referência Riot', location: 'Endpoint público Riot', host: 'leagueoflegends.com', port: 443 },
       r6: { id: 'game-r6', server: 'Rainbow Six Siege · referência Ubisoft', location: 'Endpoint público Ubisoft', host: 'ubisoft.com', port: 443 },
       rocketleague: { id: 'game-rocketleague', server: 'Rocket League · referência oficial', location: 'Endpoint público Rocket League', host: 'rocketleague.com', port: 443 },
+      steam: { id: 'platform-steam', server: 'Steam · referência oficial', location: 'Endpoint público Steam', host: 'steampowered.com', port: 443 },
+      riot: { id: 'platform-riot', server: 'Riot Games · referência oficial', location: 'Endpoint público Riot', host: 'riotgames.com', port: 443 },
+      epic: { id: 'platform-epic', server: 'Epic Games · referência oficial', location: 'Endpoint público Epic', host: 'epicgames.com', port: 443 },
+      ea: { id: 'platform-ea', server: 'EA app · referência oficial', location: 'Endpoint público EA', host: 'ea.com', port: 443 },
+      ubisoft: { id: 'platform-ubisoft', server: 'Ubisoft Connect · referência oficial', location: 'Endpoint público Ubisoft', host: 'ubisoft.com', port: 443 },
+      battlenet: { id: 'platform-battlenet', server: 'Battle.net · referência oficial', location: 'Endpoint público Blizzard', host: 'battle.net', port: 443 },
+      xbox: { id: 'platform-xbox', server: 'Xbox / Microsoft Store · referência oficial', location: 'Endpoint público Xbox Live', host: 'xboxlive.com', port: 443 },
+      rockstar: { id: 'platform-rockstar', server: 'Rockstar Games · referência oficial', location: 'Endpoint público Rockstar', host: 'rockstargames.com', port: 443 },
+      gog: { id: 'platform-gog', server: 'GOG Galaxy · referência oficial', location: 'Endpoint público GOG', host: 'gog.com', port: 443 },
+      cloudflare: { id: 'platform-cloudflare', server: 'Cloudflare Edge · referência geral', location: 'Endpoint público Anycast', host: '1.1.1.1', port: 443 },
     };
-    const selectedGameIds = String(_req.query.games || '').split(',').map((id) => id.trim()).filter(Boolean);
-    const targets: TargetConfig[] = selectedGameIds.length
-      ? selectedGameIds.map((id) => gameReferenceTargets[id]).filter((target): target is TargetConfig => !!target)
-      : defaultTargets;
+    const selectedRawEntries = String(_req.query.games || '').split(',').map((id) => id.trim()).filter(Boolean);
+    const targets: TargetConfig[] = [];
+    const ignoredGameIds: string[] = [];
 
-    const measureHost = (target: TargetConfig) => {
-      return new Promise<{
-        id: string;
-        server: string;
-        location: string;
-        host: string;
-        protocol: string;
-        pingMs: number | null;
-        jitterMs: number | null;
-        tcpFailurePercent: number;
-        tcpHandshakeState: 'Connected' | 'Timeout' | 'ConnectionRefused' | 'FilteredPort';
-        samples: number[];
-        isSuccess: boolean;
-      }>(async (resolve) => {
-        const samples: number[] = [];
-        let failedCount = 0;
-        let lastErrorState: 'Connected' | 'Timeout' | 'ConnectionRefused' | 'FilteredPort' = 'Connected';
-        const totalProbes = 3;
+    if (selectedRawEntries.length === 0) {
+      targets.push(...defaultTargets);
+    } else {
+      const seen = new Set<string>();
+      for (const rawEntry of selectedRawEntries) {
+        const pipeIdx = rawEntry.indexOf('|');
+        const key = (pipeIdx >= 0 ? rawEntry.slice(0, pipeIdx) : rawEntry).trim().toLowerCase();
+        const customLabel = (pipeIdx >= 0 ? rawEntry.slice(pipeIdx + 1) : '').trim().slice(0, 80);
+        const base = gameReferenceTargets[key];
+        if (!base) {
+          ignoredGameIds.push(rawEntry);
+          continue;
+        }
+        const uniqueId = customLabel ? `${base.id}:${customLabel}` : base.id;
+        if (seen.has(uniqueId)) continue;
+        seen.add(uniqueId);
+        targets.push(
+          customLabel
+            ? { ...base, id: uniqueId, server: `${customLabel} (${base.location})` }
+            : base
+        );
+        if (targets.length >= 16) break;
+      }
+    }
 
-        for (let i = 0; i < totalProbes; i++) {
-          const sample = await new Promise<number | null>((probeResolve) => {
-            const start = performance.now();
-            const socket = new net.Socket();
-            socket.setTimeout(1800);
+    if (targets.length === 0) {
+      return res.status(400).json({
+        error: 'Nenhum identificador de jogo válido foi informado para o diagnóstico.',
+        ignoredGameIds,
+        results: [],
+      });
+    }
 
-            socket.connect(target.port, target.host, () => {
-              const elapsed = performance.now() - start;
-              socket.destroy();
-              probeResolve(elapsed);
-            });
+    const measureHost = async (target: TargetConfig): Promise<{
+      id: string;
+      server: string;
+      location: string;
+      host: string;
+      protocol: string;
+      pingMs: number | null;
+      jitterMs: number | null;
+      tcpFailurePercent: number;
+      tcpHandshakeState: 'Connected' | 'Timeout' | 'ConnectionRefused' | 'FilteredPort';
+      samples: number[];
+      isSuccess: boolean;
+    }> => {
+      const samples: number[] = [];
+      let failedCount = 0;
+      let lastErrorState: 'Connected' | 'Timeout' | 'ConnectionRefused' | 'FilteredPort' = 'Connected';
+      const totalProbes = 3;
 
-            socket.on('error', (err: any) => {
-              lastErrorState = err?.code === 'ECONNREFUSED' ? 'ConnectionRefused' : 'FilteredPort';
-              socket.destroy();
-              probeResolve(null);
-            });
+      for (let i = 0; i < totalProbes; i++) {
+        const sample = await new Promise<number | null>((probeResolve) => {
+          const start = performance.now();
+          const socket = new net.Socket();
+          socket.setTimeout(1800);
 
-            socket.on('timeout', () => {
-              lastErrorState = 'Timeout';
-              socket.destroy();
-              probeResolve(null);
-            });
+          socket.connect(target.port, target.host, () => {
+            const elapsed = performance.now() - start;
+            socket.destroy();
+            probeResolve(elapsed);
           });
 
-          if (sample !== null) {
-            samples.push(sample);
-          } else {
-            failedCount++;
-          }
-          await new Promise((r) => setTimeout(r, 40));
-        }
-
-        if (samples.length === 0) {
-          // Do not conflate a blocked/refused TCP port with 100% network packet loss if other targets succeed
-          return resolve({
-            id: target.id,
-            server: target.server,
-            location: target.location,
-            host: target.host,
-            protocol: `TCP:${target.port} Handshake`,
-            pingMs: null,
-            jitterMs: null,
-            tcpFailurePercent: 0,
-            tcpHandshakeState: lastErrorState,
-            samples: [],
-            isSuccess: false,
+          socket.on('error', (err: any) => {
+            lastErrorState = err?.code === 'ECONNREFUSED' ? 'ConnectionRefused' : 'FilteredPort';
+            socket.destroy();
+            probeResolve(null);
           });
+
+          socket.on('timeout', () => {
+            lastErrorState = 'Timeout';
+            socket.destroy();
+            probeResolve(null);
+          });
+        });
+
+        if (sample !== null) {
+          samples.push(sample);
+        } else {
+          failedCount++;
         }
+        await new Promise((r) => setTimeout(r, 40));
+      }
 
-        const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
-        const variance = samples.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / samples.length;
-        const jitter = Math.sqrt(variance);
-        const lossPercent = Math.round((failedCount / totalProbes) * 100);
-
-        resolve({
+      if (samples.length === 0) {
+        // Report failed TCP handshakes separately; this is not ICMP or UDP packet loss.
+        return {
           id: target.id,
           server: target.server,
           location: target.location,
           host: target.host,
           protocol: `TCP:${target.port} Handshake`,
-          pingMs: Math.round(avg),
-          jitterMs: parseFloat(jitter.toFixed(1)),
-          tcpFailurePercent: lossPercent,
-          tcpHandshakeState: 'Connected',
-          samples: samples.map((s) => Math.round(s)),
-          isSuccess: true,
-        });
-      });
+          pingMs: null,
+          jitterMs: null,
+          tcpFailurePercent: Math.round((failedCount / totalProbes) * 100),
+          tcpHandshakeState: lastErrorState,
+          samples: [],
+          isSuccess: false,
+        };
+      }
+
+      const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+      const variance = samples.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / samples.length;
+      const jitter = Math.sqrt(variance);
+      const lossPercent = Math.round((failedCount / totalProbes) * 100);
+
+      return {
+        id: target.id,
+        server: target.server,
+        location: target.location,
+        host: target.host,
+        protocol: `TCP:${target.port} Handshake`,
+        pingMs: Math.round(avg),
+        jitterMs: parseFloat(jitter.toFixed(1)),
+        tcpFailurePercent: lossPercent,
+        tcpHandshakeState: 'Connected',
+        samples: samples.map((s) => Math.round(s)),
+        isSuccess: true,
+      };
     };
 
     try {
@@ -225,13 +422,14 @@ async function startServer() {
         measurementMethod: 'TCP_HANDSHAKE_RTT_SEPARATED_FROM_ICMP',
         tcpReachabilityPercent: Math.round((connectedCount / targets.length) * 100),
         structuredDiagnostic: {
-          whatWasTested: 'Handshake TCP:443 multi-amostra em 6 endpoints globais verificados (Valve, Riot, Epic, Cloudflare, 1.1.1.1, 8.8.8.8)',
+          whatWasTested: `Handshake TCP multi-amostra em ${targets.length} endpoint(s) de referência: ${targets.map((target) => target.server).join(', ')}.`,
           whatFailed: connectedCount === targets.length ? 'Nenhuma falha (0 anomalias)' : `${targets.length - connectedCount} alvo(s) com porta filtrada/timeout`,
           evidenceFound: `${connectedCount}/${targets.length} endpoints TCP:443 aceitaram conexão; falhas representam handshakes TCP não concluídos, não perda de pacotes ICMP/UDP.`,
           probableCause: connectedCount > 0 ? 'Há conectividade com pelo menos um endpoint de referência; falhas individuais podem indicar filtro, timeout ou indisponibilidade do serviço.' : 'Nenhum endpoint de referência aceitou conexão TCP neste ambiente; isso não identifica sozinho a causa.',
           recommendedSolution: 'Use estes dados apenas como referência de conectividade TCP; eles não medem perda ICMP nem latência UDP do jogo.',
           verificationSteps: 'Compare o RTT e o Jitter no Network Lab e no Game Network Accelerator.',
         },
+        ignoredGameIds,
         results,
       });
     } catch {
@@ -353,19 +551,42 @@ async function startServer() {
   // Intelligent PC Assistant endpoint
   app.post('/api/ai/diagnose', async (req: Request, res: Response) => {
     try {
-      const { hardwareData, userQuestion, diagnosticLogs } = req.body;
+      const { hardwareData, userQuestion, diagnosticLogs, userProfile } = req.body;
+
+      const safeProfile =
+        userProfile && typeof userProfile === 'object'
+          ? {
+              displayName: String(userProfile.displayName || '').slice(0, 120),
+              usageFocus: String(userProfile.usageFocus || '').slice(0, 120),
+              favoriteGames: String(userProfile.favoriteGames || '').slice(0, 500),
+              hardwareNotes: String(userProfile.hardwareNotes || '').slice(0, 600),
+              assistantCustomInstructions: String(
+                userProfile.assistantCustomInstructions || ''
+              ).slice(0, 1000),
+              isGoogleAuthenticated: Boolean(userProfile.isGoogleAuthenticated),
+            }
+          : null;
 
       if (!geminiApiKey || !ai) {
         const cpuDesc = hardwareData?.cpu?.name || 'Não disponível (Agente desconectado)';
         const gpuDesc = hardwareData?.gpu?.name || 'Não disponível (Agente desconectado)';
+        const profileHeader = safeProfile?.displayName
+          ? `• Perfil Ativo: ${safeProfile.displayName}${
+              safeProfile.isGoogleAuthenticated ? ' (Conta Google Sincronizada)' : ''
+            } — Foco: ${safeProfile.usageFocus || 'Jogos Competitivos'}\n`
+          : '';
         return res.status(200).json({
           success: true,
           isOffline: true,
           response: `[MODO OFFLINE LOCAL - Sem chave de API Gemini configurada]
 Diagnóstico Técnico Baseado no Estado Real do PC Control Ultimate:
-• CPU detectada: ${cpuDesc}
+${profileHeader}• CPU detectada: ${cpuDesc}
 • GPU detectada: ${gpuDesc}
-• Nota de Segurança: O PC Control Ultimate nunca simula leituras de sensores nem retorna falso sucesso quando o Agente Windows não está autenticado.
+${
+  safeProfile?.favoriteGames
+    ? `• Jogos/Apps Prioritários do Perfil: ${safeProfile.favoriteGames}\n`
+    : ''
+}• Nota de Segurança: O PC Control Ultimate nunca simula leituras de sensores nem retorna falso sucesso quando o Agente Windows não está autenticado.
 • Recomendações Técnicas:
   1. Crie um Backup dos Ajustes Suportados na aba Restore Center antes de aplicar mudanças.
   2. Utilize o catálogo autorizado de Registro no Windows Tweaks para otimizar MMCSS e Game DVR com verificação pós-escrita.`,
@@ -376,9 +597,25 @@ Diagnóstico Técnico Baseado no Estado Real do PC Control Ultimate:
 Regras:
 1. Responda no idioma solicitado pelo usuário com rigor técnico.
 2. Nunca invente leituras de temperatura, clock ou FPS caso os sensores estejam marcados como indisponíveis (0 ou vazios).
-3. Nunca recomende desativar Windows Defender, Firewall ou atualizações críticas de segurança.`;
+3. Nunca recomende desativar Windows Defender, Firewall ou atualizações críticas de segurança.
+4. Se o usuário estiver autenticado com seu Perfil Pessoal / Conta Google, personalize o diagnóstico tratando-o pelo nome e priorizando o objetivo de uso, jogos favoritos, notas de setup e instruções personalizadas do perfil.`;
 
-      const prompt = `TELEMETRIA ATUAL DO SISTEMA:
+      const profileContextBlock = safeProfile
+        ? `PERFIL PESSOAL DO USUÁRIO (${
+            safeProfile.isGoogleAuthenticated ? 'Conta Google Autenticada' : 'Perfil Local'
+          }):
+- Nome: ${safeProfile.displayName || 'Usuário'}
+- Objetivo Principal do PC: ${safeProfile.usageFocus || 'Não especificado'}
+- Jogos/Aplicativos Prioritários: ${safeProfile.favoriteGames || 'Não especificado'}
+- Notas de Hardware/Setup: ${safeProfile.hardwareNotes || 'Não especificado'}
+- Instruções Personalizadas ao Assistente: ${
+            safeProfile.assistantCustomInstructions || 'Padrão'
+          }
+
+`
+        : '';
+
+      const prompt = `${profileContextBlock}TELEMETRIA ATUAL DO SISTEMA:
 ${JSON.stringify(hardwareData, null, 2)}
 
 DIAGNÓSTICOS E LOGS:

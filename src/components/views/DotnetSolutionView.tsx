@@ -13,7 +13,10 @@ import {
 import { dotnetSolutionFiles } from '../../data/solutionFiles';
 import { DotnetProjectFile } from '../../types';
 import { useI18n } from '../../i18n';
-import { downloadCompiledWindowsApp } from '../../services/solutionExporter';
+import {
+  downloadWindowsPackage,
+  WindowsPackageVariant,
+} from '../../services/solutionExporter';
 
 interface DotnetSolutionViewProps {
   onDownloadSolution: () => void;
@@ -25,8 +28,10 @@ export const DotnetSolutionView: React.FC<DotnetSolutionViewProps> = ({
   const { t } = useI18n();
   const [selectedFile, setSelectedFile] = useState<DotnetProjectFile>(dotnetSolutionFiles[0]);
   const [copied, setCopied] = useState<boolean>(false);
-  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadingVariant, setDownloadingVariant] = useState<WindowsPackageVariant | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(selectedFile.content);
@@ -34,16 +39,21 @@ export const DotnetSolutionView: React.FC<DotnetSolutionViewProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleDownloadExe = async () => {
-    if (downloadProgress !== null) return;
+  const handleDownloadVariant = async (variant: WindowsPackageVariant) => {
+    if (downloadingVariant !== null) return;
     setDownloadError(null);
+    setDownloadNotice(null);
+    setDownloadingVariant(variant);
     setDownloadProgress(0);
     try {
-      await downloadCompiledWindowsApp((percent) => setDownloadProgress(percent));
+      const result = await downloadWindowsPackage(variant, (percent) =>
+        setDownloadProgress(percent)
+      );
+      setDownloadNotice(result.message);
     } catch (err: any) {
-      setDownloadError(err?.message || 'Falha ao baixar o pacote compilado.');
+      setDownloadError(err?.message || 'Falha ao baixar o pacote.');
     } finally {
-      setDownloadProgress(null);
+      setDownloadingVariant(null);
     }
   };
 
@@ -65,27 +75,46 @@ export const DotnetSolutionView: React.FC<DotnetSolutionViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={handleDownloadExe}
-            disabled={downloadProgress !== null}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-75 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/30 transition-all cursor-pointer border border-emerald-400/40 active:scale-95"
+            onClick={() => handleDownloadVariant('installer')}
+            disabled={downloadingVariant !== null}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-purple-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 disabled:opacity-75 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 active:scale-95"
           >
-            <Download className={`w-4 h-4 ${downloadProgress !== null ? 'animate-bounce' : ''}`} />
+            <Download className={`w-4 h-4 ${downloadingVariant === 'installer' ? 'animate-bounce' : ''}`} />
             <span>
-              {downloadProgress !== null
-                ? `Baixando Pacote (${downloadProgress}%)...`
-                : 'Baixar App Compilado (.EXE x64)'}
+              {downloadingVariant === 'installer'
+                ? `Baixando (${downloadProgress}%)...`
+                : 'Instalador Padrão (.EXE)'}
+            </span>
+          </button>
+
+          <button
+            onClick={() => handleDownloadVariant('portable')}
+            disabled={downloadingVariant !== null}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-75 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/30 transition-all cursor-pointer border border-emerald-400/40 active:scale-95"
+          >
+            <Download className={`w-4 h-4 ${downloadingVariant === 'portable' ? 'animate-bounce' : ''}`} />
+            <span>
+              {downloadingVariant === 'portable'
+                ? `Baixando (${downloadProgress}%)...`
+                : 'Versão Portátil (.ZIP)'}
             </span>
           </button>
 
           <button
             onClick={onDownloadSolution}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-gradient-to-r from-purple-600 via-indigo-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/40 transition-all cursor-pointer border border-purple-400/40 active:scale-95"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#181c2b] hover:bg-[#22283d] text-purple-200 font-bold text-xs uppercase tracking-wider transition-all cursor-pointer border border-purple-500/40 active:scale-95"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4 text-purple-400" />
             <span>{t.dotnetSolution.downloadZip}</span>
           </button>
         </div>
       </div>
+
+      {downloadNotice && (
+        <div className="p-3 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200">
+          {downloadNotice}
+        </div>
+      )}
 
       {downloadError && (
         <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">

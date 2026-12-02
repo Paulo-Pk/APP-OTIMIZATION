@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
+using PCControlUltimate.App.Services;
 
 namespace PCControlUltimate.App;
 
@@ -31,9 +32,11 @@ public partial class MainWindow : Window
                 return;
             }
 
-            string userData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PCControlUltimate", "WebView2");
+            string userData = string.IsNullOrWhiteSpace(AppRuntimePaths.WebView2UserDataDirectory)
+                ? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PCControlUltimate", "WebView2")
+                : AppRuntimePaths.WebView2UserDataDirectory;
             Directory.CreateDirectory(userData);
 
             var environment = await CoreWebView2Environment.CreateAsync(
@@ -59,10 +62,11 @@ public partial class MainWindow : Window
                 }
             };
 
-            // Inject the short-lived DPAPI-backed agent session token before React modules execute.
+            // Inject the short-lived DPAPI-backed agent session token and runtime mode before React modules execute.
             string tokenLiteral = JsonSerializer.Serialize(_agentSessionToken);
+            string portableLiteral = AppRuntimePaths.IsPortable ? "true" : "false";
             await AppWebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                $"window.__PCCONTROL_AGENT_TOKEN__ = {tokenLiteral};");
+                $"window.__PCCONTROL_AGENT_TOKEN__ = {tokenLiteral}; window.__PCCONTROL_PORTABLE_MODE__ = {portableLiteral};");
 
             AppWebView.CoreWebView2.ProcessFailed += (_, _) =>
                 Dispatcher.Invoke(() => ActivateNativeFallbackOrShowError("A interface WebView2 foi interrompida; alternando para interface nativa."));

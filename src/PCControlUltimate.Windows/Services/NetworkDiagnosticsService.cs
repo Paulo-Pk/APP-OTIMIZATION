@@ -238,18 +238,22 @@ public class NetworkDiagnosticsService
         int explicitUnreachable = 0;
         var icmpSamples = new List<double>();
 
+        using var endpointCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        endpointCts.CancelAfter(TimeSpan.FromSeconds(5));
+        CancellationToken probeCt = endpointCts.Token;
+
         // Run TCP handshake in parallel with the three ICMP samples to keep the
         // total request comfortably below the local agent's timeout.
-        var tcpTask = ProbeTcpEndpointAsync(endpoint.IpAddress, endpoint.TcpPort, 1500, cancellationToken);
+        var tcpTask = ProbeTcpEndpointAsync(endpoint.IpAddress, endpoint.TcpPort, 1500, probeCt);
 
         using (var ping = new Ping())
         {
             for (int i = 0; i < icmpSent; i++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                if (probeCt.IsCancellationRequested) break;
                 try
                 {
-                    var reply = await ping.SendPingAsync(endpoint.IpAddress, 1200);
+                    var reply = await ping.SendPingAsync(endpoint.IpAddress, 1100);
                     if (reply.Status == IPStatus.Success)
                     {
                         icmpSamples.Add(reply.RoundtripTime);
@@ -265,7 +269,16 @@ public class NetworkDiagnosticsService
             }
         }
 
-        var tcpProbe = await tcpTask;
+        (double? LatencyMs, TcpConnectionProbeState State) tcpProbe;
+        try
+        {
+            tcpProbe = await tcpTask;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            tcpProbe = (null, TcpConnectionProbeState.Timeout);
+        }
+
         return EvaluateTargetProbeOutcome(
             endpoint.Name,
             endpoint.IpAddress,
@@ -288,21 +301,60 @@ public class NetworkDiagnosticsService
             ["apex"] = new("game-apex", "Apex Legends · referência EA", "Endpoint público EA", "ea.com", 443),
             ["lol"] = new("game-lol", "League of Legends · referência Riot", "Endpoint público Riot", "leagueoflegends.com", 443),
             ["r6"] = new("game-r6", "Rainbow Six Siege · referência Ubisoft", "Endpoint público Ubisoft", "ubisoft.com", 443),
-            ["rocketleague"] = new("game-rocketleague", "Rocket League · referência oficial", "Endpoint público Rocket League", "rocketleague.com", 443)
+            ["rocketleague"] = new("game-rocketleague", "Rocket League · referência oficial", "Endpoint público Rocket League", "rocketleague.com", 443),
+            // Safe allowlisted publisher/platform endpoints for dynamically detected installed games
+            ["steam"] = new("platform-steam", "Steam · referência oficial", "Endpoint público Steam", "steampowered.com", 443),
+            ["riot"] = new("platform-riot", "Riot Games · referência oficial", "Endpoint público Riot", "riotgames.com", 443),
+            ["epic"] = new("platform-epic", "Epic Games · referência oficial", "Endpoint público Epic", "epicgames.com", 443),
+            ["ea"] = new("platform-ea", "EA app · referência oficial", "Endpoint público EA", "ea.com", 443),
+            ["ubisoft"] = new("platform-ubisoft", "Ubisoft Connect · referência oficial", "Endpoint público Ubisoft", "ubisoft.com", 443),
+            ["battlenet"] = new("platform-battlenet", "Battle.net · referência oficial", "Endpoint público Blizzard", "battle.net", 443),
+            ["xbox"] = new("platform-xbox", "Xbox / Microsoft Store · referência oficial", "Endpoint público Xbox Live", "xboxlive.com", 443),
+            ["rockstar"] = new("platform-rockstar", "Rockstar Games · referência oficial", "Endpoint público Rockstar", "rockstargames.com", 443),
+            ["gog"] = new("platform-gog", "GOG Galaxy · referência oficial", "Endpoint público GOG", "gog.com", 443),
+            ["cloudflare"] = new("platform-cloudflare", "Cloudflare Edge · referência geral", "Endpoint público Anycast", "1.1.1.1", 443)
         };
 
     public async Task<GameReferenceMeasurementReport> MeasureGameReferenceTargetsAsync(
         IEnumerable<string> selectedGameIds,
         CancellationToken cancellationToken = default)
     {
-        var targets = (selectedGameIds ?? Array.Empty<string>())
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Select(id => GameReferenceTargets.TryGetValue(id.Trim(), out var target) ? target : null)
-            .Where(target => target != null)
-            .Cast<GameReferenceTarget>()
-            .GroupBy(target => target.Id, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .ToArray();
+        var resolvedTargets = new List<GameReferenceTarget>();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string rawEntry in selectedGameIds ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(rawEntry)) continue;
+            string trimmed = rawEntry.Trim();
+            int pipeIdx = trimmed.IndexOf('|');
+            string key = pipeIdx >= 0 ? trimmed[..pipeIdx].Trim() : trimmed;
+            string customLabel = pipeIdx >= 0 ? trimmed[(pipeIdx + 1)..].Trim() : string.Empty;
+
+            if (!GameReferenceTargets.TryGetValue(key, out var baseTarget)) continue;
+
+            string safeLabel = customLabel.Length > 80 ? customLabel[..80] : customLabel;
+            string uniqueKey = string.IsNullOrWhiteSpace(safeLabel)
+                ? baseTarget.Id
+                : $"{baseTarget.Id}:{safeLabel}";
+            if (!seenKeys.Add(uniqueKey)) continue;
+
+            if (!string.IsNullOrWhiteSpace(safeLabel))
+            {
+                resolvedTargets.Add(baseTarget with
+                {
+                    Id = uniqueKey,
+                    Server = $"{safeLabel} ({baseTarget.Location})"
+                });
+            }
+            else
+            {
+                resolvedTargets.Add(baseTarget);
+            }
+
+            if (resolvedTargets.Count >= 16) break;
+        }
+
+        var targets = resolvedTargets.ToArray();
 
         if (targets.Length == 0)
         {
@@ -630,7 +682,9 @@ public class NetworkDiagnosticsService
         var sw = Stopwatch.StartNew();
         try
         {
-            var addresses = await Dns.GetHostAddressesAsync(hostname, ct);
+            using var dnsTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            dnsTimeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
+            var addresses = await Dns.GetHostAddressesAsync(hostname, dnsTimeoutCts.Token);
             sw.Stop();
             if (addresses == null || addresses.Length == 0)
             {
@@ -640,6 +694,10 @@ public class NetworkDiagnosticsService
             double ms = Math.Round(sw.Elapsed.TotalMilliseconds, 1);
             var state = ms < 2.0 ? DnsResolutionState.CacheHit : DnsResolutionState.Resolved;
             return (ms, state);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (null, DnsResolutionState.ServerUnreachable);
         }
         catch (SocketException sockEx) when (sockEx.SocketErrorCode is SocketError.NetworkUnreachable or SocketError.HostUnreachable or SocketError.TimedOut)
         {

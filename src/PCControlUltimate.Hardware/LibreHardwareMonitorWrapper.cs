@@ -30,6 +30,10 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
     private IReadOnlyList<GpuAdapterTelemetryPoint> _cachedWmiGpuAdapters = Array.Empty<GpuAdapterTelemetryPoint>();
     private DateTime _lastWmiCpuClockProbeUtc = DateTime.MinValue;
     private float? _cachedWmiCpuClockMhz;
+    private DateTime _lastWmiCpuTempProbeUtc = DateTime.MinValue;
+    private float? _cachedWmiCpuTempC;
+    private DateTime _lastWmiCpuLoadProbeUtc = DateTime.MinValue;
+    private float? _cachedWmiCpuLoadPct;
 
     public bool IsAvailable { get; private set; }
     public SensorReadingStatus CurrentStatus { get; private set; } = SensorReadingStatus.ReadingUnavailable;
@@ -226,6 +230,7 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
 
                 float? driveTemp = null;
                 float? adapterCoreTemp = null;
+                float? adapterFallbackCoreTemp = null;
                 float? adapterHotspot = null;
                 float? adapterLoad = null;
                 float? adapterClock = null;
@@ -271,8 +276,11 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                         if (sensor.SensorType == SensorType.Temperature && sensor.Value is > 0)
                         {
                             int candidatePriority = GetCpuTemperatureSensorPriority(sensor.Name);
-                            if (cpuTemp is null || candidatePriority > cpuTempPriority ||
-                                (candidatePriority == cpuTempPriority && sensor.Value.Value > cpuTemp.Value))
+                            if (IsBetterCpuTemperatureReading(
+                                cpuTemp,
+                                cpuTempPriority,
+                                sensor.Value.Value,
+                                candidatePriority))
                             {
                                 cpuTemp = sensor.Value;
                                 cpuTempPriority = candidatePriority;
@@ -301,13 +309,25 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                     else if (hardware.HardwareType is HardwareType.Motherboard or HardwareType.SuperIO)
                     {
                         // When Windows 11 HVCI / Memory Integrity blocks direct CPU MSR temperature sensors,
-                        // some boards expose the real CPU socket/package sensor on the Motherboard/SuperIO node.
-                        if (sensor.SensorType == SensorType.Temperature && sensor.Value is > 0 &&
+                        // many boards expose the real CPU socket/package/PECI/TMPIN0 sensor on the Motherboard/SuperIO node.
+                        if (sensor.SensorType == SensorType.Temperature && sensor.Value is >= 10f and <= 115f &&
+                            !sensor.Name.Contains("GPU", StringComparison.OrdinalIgnoreCase) &&
+                            !sensor.Name.Contains("VRM", StringComparison.OrdinalIgnoreCase) &&
+                            !sensor.Name.Contains("Chipset", StringComparison.OrdinalIgnoreCase) &&
+                            !sensor.Name.Contains("PCH", StringComparison.OrdinalIgnoreCase) &&
                             (sensor.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
                              sensor.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase)))
+                             sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                             sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                             sensor.Name.Contains("Socket", StringComparison.OrdinalIgnoreCase) ||
+                             sensor.Name.Contains("PECI", StringComparison.OrdinalIgnoreCase) ||
+                             sensor.Name.Equals("TMPIN0", StringComparison.OrdinalIgnoreCase)))
                         {
-                            const int motherboardCpuTempPriority = 5;
+                            int motherboardCpuTempPriority = sensor.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
+                                                             sensor.Name.Contains("PECI", StringComparison.OrdinalIgnoreCase) ||
+                                                             sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase)
+                                ? 12
+                                : 5;
                             if (cpuTemp is null || motherboardCpuTempPriority > cpuTempPriority)
                             {
                                 cpuTemp = sensor.Value;
@@ -319,9 +339,7 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                     {
                         if (sensor.SensorType == SensorType.Temperature && sensor.Value is > 0)
                         {
-                            if (sensor.Name.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase) ||
-                                sensor.Name.Contains("Hotspot", StringComparison.OrdinalIgnoreCase) ||
-                                sensor.Name.Contains("Junction", StringComparison.OrdinalIgnoreCase))
+                            if (IsGpuHotspotTemperatureSensor(sensor.Name))
                             {
                                 adapterHotspot ??= sensor.Value;
                             }
@@ -334,6 +352,14 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                                      !sensor.Name.Contains("SoC", StringComparison.OrdinalIgnoreCase))
                             {
                                 adapterCoreTemp ??= sensor.Value;
+                            }
+                            else if (!sensor.Name.Contains("Memory", StringComparison.OrdinalIgnoreCase) &&
+                                     !sensor.Name.Contains("VRAM", StringComparison.OrdinalIgnoreCase) &&
+                                     !sensor.Name.Contains("SoC", StringComparison.OrdinalIgnoreCase))
+                            {
+                                // Keep any other valid non-memory, non-hotspot GPU temperature sensor
+                                // as a fallback only when the driver does not label the core/edge sensor explicitly.
+                                adapterFallbackCoreTemp ??= sensor.Value;
                             }
                         }
                         if (sensor.SensorType == SensorType.Load && sensor.Name.Contains("Core", StringComparison.OrdinalIgnoreCase))
@@ -396,8 +422,14 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
 
                 if (isGpuHardware)
                 {
+                    adapterCoreTemp ??= adapterFallbackCoreTemp;
                     adapterVramUsed ??= adapterDedicatedVramUsed;
                     adapterVramTotal ??= adapterDedicatedVramTotal;
+
+                    if (isPrimaryGpuCandidate)
+                    {
+                        gpuTemp ??= adapterCoreTemp;
+                    }
 
                     gpuAdapters.Add(new GpuAdapterTelemetryPoint(
                         Model: hardware.Name,
@@ -544,9 +576,35 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
         gpuVramTotal ??= primaryGpuTelemetry?.VramTotalMb;
 
         cpuClock ??= cpuClockFallback;
-        if (OperatingSystem.IsWindows() && !cpuClock.HasValue)
+        if (OperatingSystem.IsWindows())
         {
-            cpuClock = TryGetWmiCpuCurrentClockMhz();
+            if (!cpuClock.HasValue)
+            {
+                cpuClock = TryGetWmiCpuCurrentClockMhz();
+            }
+
+            if (!cpuTemp.HasValue)
+            {
+                cpuTemp = TryGetWmiCpuTemperatureC();
+                if (cpuTemp.HasValue)
+                {
+                    sensorList.Add(new SensorDataPoint(
+                        "/wmi/cpu/temperature",
+                        "CPU Thermal Zone (ACPI/WMI)",
+                        "Cpu",
+                        "Temperature",
+                        cpuTemp,
+                        "°C",
+                        true,
+                        SensorReadingStatus.Available
+                    ));
+                }
+            }
+
+            if (!cpuLoad.HasValue)
+            {
+                cpuLoad = TryGetWmiCpuLoadPercent();
+            }
         }
 
         var snapshot = new HardwareSnapshot(
@@ -634,6 +692,94 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
         catch { }
 
         return _cachedWmiCpuClockMhz;
+    }
+
+    private float? TryGetWmiCpuTemperatureC()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        if ((DateTime.UtcNow - _lastWmiCpuTempProbeUtc).TotalSeconds < 2)
+            return _cachedWmiCpuTempC;
+
+        _lastWmiCpuTempProbeUtc = DateTime.UtcNow;
+        float? bestTempC = null;
+
+        // Fallback 1: ACPI Thermal Zone via root\WMI (tenths of Kelvin)
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            using var collection = searcher.Get();
+            foreach (ManagementBaseObject obj in collection)
+            {
+                if (obj["CurrentTemperature"] != null &&
+                    float.TryParse(obj["CurrentTemperature"].ToString(), out float rawTenthsKelvin) &&
+                    rawTenthsKelvin > 0f)
+                {
+                    float celsius = (rawTenthsKelvin / 10f) - 273.15f;
+                    if (celsius is >= 15f and <= 115f && (!bestTempC.HasValue || celsius > bestTempC.Value))
+                    {
+                        bestTempC = (float)Math.Round(celsius, 1);
+                    }
+                }
+            }
+        }
+        catch { }
+
+        // Fallback 2: Windows Performance Counter Thermal Zone Information (Kelvin)
+        if (!bestTempC.HasValue)
+        {
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
+                using var collection = searcher.Get();
+                foreach (ManagementBaseObject obj in collection)
+                {
+                    if (obj["Temperature"] != null &&
+                        float.TryParse(obj["Temperature"].ToString(), out float rawKelvin) &&
+                        rawKelvin > 0f)
+                    {
+                        float celsius = rawKelvin - 273.15f;
+                        if (celsius is >= 15f and <= 115f && (!bestTempC.HasValue || celsius > bestTempC.Value))
+                        {
+                            bestTempC = (float)Math.Round(celsius, 1);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        _cachedWmiCpuTempC = bestTempC;
+        return _cachedWmiCpuTempC;
+    }
+
+    private float? TryGetWmiCpuLoadPercent()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        if ((DateTime.UtcNow - _lastWmiCpuLoadProbeUtc).TotalSeconds < 2)
+            return _cachedWmiCpuLoadPct;
+
+        _lastWmiCpuLoadProbeUtc = DateTime.UtcNow;
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("SELECT LoadPercentage FROM Win32_Processor");
+            using var collection = searcher.Get();
+            float sum = 0f;
+            int count = 0;
+            foreach (ManagementBaseObject obj in collection)
+            {
+                if (obj["LoadPercentage"] != null &&
+                    float.TryParse(obj["LoadPercentage"].ToString(), out float load) &&
+                    load is >= 0f and <= 100f)
+                {
+                    sum += load;
+                    count++;
+                }
+            }
+            _cachedWmiCpuLoadPct = count > 0 ? (float)Math.Round(sum / count, 1) : null;
+        }
+        catch { }
+
+        return _cachedWmiCpuLoadPct;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -775,6 +921,44 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
         if (sensorName.Contains("CPU", StringComparison.OrdinalIgnoreCase)) return 60;
 
         return 1;
+    }
+
+    internal static bool IsBetterCpuTemperatureReading(
+        float? currentTemperature,
+        int currentPriority,
+        float candidateTemperature,
+        int candidatePriority)
+    {
+        if (candidateTemperature <= 0 || float.IsNaN(candidateTemperature) || float.IsInfinity(candidateTemperature))
+            return false;
+
+        if (!currentTemperature.HasValue)
+            return true;
+
+        if (candidatePriority != currentPriority)
+            return candidatePriority > currentPriority;
+
+        // Multiple CPU sensors can share the same priority class (for example CCD1 (Tdie)
+        // and CCD2 (Tdie), or Core #1..#N). Report the hottest active die/core in that class
+        // instead of pinning to whichever sensor LibreHardwareMonitor enumerated first.
+        return candidateTemperature > currentTemperature.Value;
+    }
+
+    internal static bool IsGpuHotspotTemperatureSensor(string? sensorName)
+    {
+        if (string.IsNullOrWhiteSpace(sensorName)) return false;
+
+        if (sensorName.Contains("Memory", StringComparison.OrdinalIgnoreCase) ||
+            sensorName.Contains("VRAM", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return sensorName.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase) ||
+               sensorName.Contains("Hotspot", StringComparison.OrdinalIgnoreCase) ||
+               sensorName.Contains("Junction", StringComparison.OrdinalIgnoreCase) ||
+               sensorName.Contains("TJunction", StringComparison.OrdinalIgnoreCase) ||
+               sensorName.Contains("GPU Hotspot", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void AddHardwareTree(IHardware hardware, List<IHardware> destination)

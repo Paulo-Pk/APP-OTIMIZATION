@@ -178,7 +178,19 @@ export interface HardwareTelemetry {
 export interface GameProfile {
   id: string;
   title: string;
-  platform: 'Steam' | 'Epic' | 'Epic Games' | 'Xbox' | 'GOG' | 'Ubisoft Connect' | 'EA app' | 'Manual';
+  platform:
+    | 'Steam'
+    | 'Epic'
+    | 'Epic Games'
+    | 'Riot Games'
+    | 'Battle.net'
+    | 'Rockstar Games'
+    | 'Xbox'
+    | 'Xbox / Microsoft Store'
+    | 'GOG'
+    | 'Ubisoft Connect'
+    | 'EA app'
+    | 'Manual';
   executablePath: string;
   coverImage: string;
   processPriority: 'Normal' | 'Acima do Normal' | 'Alta' | 'Tempo Real';
@@ -279,7 +291,18 @@ export interface DriverInfo {
 export interface SoftwareApp {
   id: string;
   name: string;
-  category: 'Runtimes' | 'Comunicação' | 'Gravação & Streaming' | 'Diagnóstico' | 'Utilitários' | 'Launchers' | 'Multimídia' | 'Navegadores' | 'Produtividade';
+  category:
+    | 'Runtimes'
+    | 'Comunicação'
+    | 'Gravação & Streaming'
+    | 'Diagnóstico'
+    | 'Utilitários'
+    | 'Launchers'
+    | 'Multimídia'
+    | 'Navegadores'
+    | 'Produtividade'
+    | 'Desenvolvimento'
+    | 'Segurança';
   description: string;
   version: string;
   isInstalled: boolean;

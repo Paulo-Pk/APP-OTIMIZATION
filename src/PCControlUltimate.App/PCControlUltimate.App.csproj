@@ -9,6 +9,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>PCControlUltimate.App</RootNamespace>
     <ApplicationIcon>Assets/pc-control.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/pc-control.ico" />

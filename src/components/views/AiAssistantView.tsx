@@ -1,44 +1,67 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Brain,
   Send,
   Sparkles,
   Bot,
   User,
-  ShieldCheck,
-  Zap,
-  Flame,
-  HelpCircle,
-  AlertCircle,
+  Trash2,
+  Settings,
+  CheckCircle2,
 } from 'lucide-react';
 import { HardwareTelemetry } from '../../types';
 import { useI18n } from '../../i18n';
-
-interface Message {
-  role: 'assistant' | 'user';
-  text: string;
-  timestamp: string;
-}
+import { useUserProfile, AssistantChatMessage } from '../../contexts/UserProfileContext';
 
 interface AiAssistantViewProps {
   telemetry: HardwareTelemetry;
 }
 
+const USAGE_FOCUS_LABELS: Record<string, string> = {
+  competitive_gaming: 'Jogos Competitivos / eSports (1% Low & Latência)',
+  aaa_gaming: 'Jogos AAA & Estabilidade Térmica GPU/VRAM',
+  work_creation: 'Trabalho, Edição & Multitarefa',
+  balanced: 'Equilibrado Diário',
+};
+
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   telemetry,
 }) => {
   const { t } = useI18n();
-
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: 'assistant',
-      text: t.aiAssistant.initialGreeting,
-      timestamp: t.common.now,
-    },
-  ]);
+  const {
+    profile,
+    openProfileModal,
+    signInWithGoogle,
+    isSigningIn,
+    chatHistory,
+    appendChatMessage,
+    clearChatHistory,
+  } = useUserProfile();
 
   const [input, setInput] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
+
+  // Initialize greeting if history is empty
+  useEffect(() => {
+    if (chatHistory.length === 0) {
+      void appendChatMessage({
+        role: 'assistant',
+        text: t.aiAssistant.initialGreeting,
+        timestamp: t.common.now,
+      });
+    }
+  }, []);
+
+  const messages: AssistantChatMessage[] =
+    chatHistory.length > 0
+      ? chatHistory
+      : [
+          {
+            role: 'assistant',
+            text: t.aiAssistant.initialGreeting,
+            timestamp: t.common.now,
+          },
+        ];
 
   const quickPrompts = [
     t.aiAssistant.quickPrompt1,
@@ -51,13 +74,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     const textToSend = customText || input;
     if (!textToSend.trim() || isLoading) return;
 
-    const userMsg: Message = {
+    const userMsg: AssistantChatMessage = {
       role: 'user',
       text: textToSend,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    await appendChatMessage(userMsg);
     if (!customText) setInput('');
     setIsLoading(true);
 
@@ -68,6 +91,16 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         body: JSON.stringify({
           hardwareData: telemetry,
           userQuestion: textToSend,
+          userProfile: profile.isConnected
+            ? {
+                displayName: profile.displayName,
+                usageFocus: USAGE_FOCUS_LABELS[profile.usageFocus] || profile.usageFocus,
+                favoriteGames: profile.favoriteGames,
+                hardwareNotes: profile.hardwareNotes,
+                assistantCustomInstructions: profile.assistantCustomInstructions,
+                isGoogleAuthenticated: profile.isGoogleAuthenticated,
+              }
+            : null,
           diagnosticLogs: [
             { component: 'GPU', deltaT: telemetry.gpu.hotspot - telemetry.gpu.temperature },
             { component: 'CPU', load: telemetry.cpu.load, temp: telemetry.cpu.temperature },
@@ -76,23 +109,22 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       });
 
       const data = await response.json();
-      const replyText =
-        data.response || t.aiAssistant.genericError;
+      const replyText = data.response || t.aiAssistant.genericError;
 
-      const assistantMsg: Message = {
+      const assistantMsg: AssistantChatMessage = {
         role: 'assistant',
         text: replyText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
 
-      setMessages((prev) => [...prev, assistantMsg]);
-    } catch (err) {
-      const errorMsg: Message = {
+      await appendChatMessage(assistantMsg);
+    } catch {
+      const errorMsg: AssistantChatMessage = {
         role: 'assistant',
         text: t.aiAssistant.offlineError,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
-      setMessages((prev) => [...prev, errorMsg]);
+      await appendChatMessage(errorMsg);
     } finally {
       setIsLoading(false);
     }
@@ -101,7 +133,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   return (
     <div className="space-y-4 animate-fade-in flex flex-col h-[calc(100vh-140px)]">
       {/* Top Banner */}
-      <div className="p-4 rounded-xl bg-gradient-to-r from-[#171228] via-[#1a1430] to-[#0f111a] border border-purple-900/40 flex items-center justify-between shrink-0">
+      <div className="p-4 rounded-xl bg-gradient-to-r from-[#171228] via-[#1a1430] to-[#0f111a] border border-purple-900/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <div className="flex items-center gap-2 text-xs uppercase tracking-wider text-purple-400 font-bold">
             <Brain className="w-4 h-4" /> {t.aiAssistant.subtitle}
@@ -111,9 +143,69 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-purple-300 font-mono bg-[#0c0e17] px-3 py-1.5 rounded-lg border border-purple-900/50">
-          <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-          <span>{t.aiAssistant.engineNotice}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Personal Profile / Google Account Status Pill */}
+          {profile.isConnected ? (
+            <div className="flex items-center gap-2 bg-[#0c0e17] px-3 py-1.5 rounded-lg border border-emerald-500/40 text-xs">
+              {profile.photoURL ? (
+                <img
+                  src={profile.photoURL}
+                  alt={profile.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-4 h-4 rounded-full object-cover"
+                />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              )}
+              <span className="text-emerald-300 font-semibold">
+                Perfil: {profile.displayName}
+              </span>
+              <span className="text-slate-500 font-mono text-[10px] hidden sm:inline">
+                · {USAGE_FOCUS_LABELS[profile.usageFocus] || profile.usageFocus}
+              </span>
+              <button
+                onClick={openProfileModal}
+                className="text-purple-400 hover:text-purple-200 ml-1 cursor-pointer"
+                title="Configurar Perfil Pessoal do Intelligent Assistant"
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 bg-[#0c0e17] px-3 py-1.5 rounded-lg border border-purple-900/50 text-xs">
+              <button
+                onClick={() => void signInWithGoogle()}
+                disabled={isSigningIn}
+                className="text-purple-300 hover:text-white font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <User className="w-3.5 h-3.5 text-purple-400" />
+                <span>{isSigningIn ? 'Conectando Google...' : 'Logar com Google'}</span>
+              </button>
+              <span className="text-slate-600">·</span>
+              <button
+                onClick={openProfileModal}
+                className="text-slate-400 hover:text-purple-300 underline cursor-pointer text-[11px]"
+              >
+                Configurar Perfil
+              </button>
+            </div>
+          )}
+
+          {chatHistory.length > 1 && (
+            <button
+              onClick={() => void clearChatHistory(t.aiAssistant.initialGreeting, t.common.now)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#0c0e17] hover:bg-[#161a27] border border-slate-800 text-slate-400 hover:text-rose-300 text-xs flex items-center gap-1 cursor-pointer transition-colors"
+              title="Limpar histórico de conversa"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Limpar</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-2 text-xs text-purple-300 font-mono bg-[#0c0e17] px-3 py-1.5 rounded-lg border border-purple-900/50">
+            <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+            <span>{t.aiAssistant.engineNotice}</span>
+          </div>
         </div>
       </div>
 
@@ -123,19 +215,30 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           const isAssistant = msg.role === 'assistant';
           return (
             <div
-              key={idx}
+              key={msg.id || idx}
               className={`flex gap-3 max-w-3xl ${
                 isAssistant ? '' : 'ml-auto flex-row-reverse'
               }`}
             >
               <div
-                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold overflow-hidden ${
                   isAssistant
                     ? 'bg-gradient-to-br from-purple-600 to-indigo-700 text-white shadow-sm'
                     : 'bg-slate-700 text-slate-200'
                 }`}
               >
-                {isAssistant ? <Bot className="w-4 h-4" /> : <User className="w-4 h-4" />}
+                {isAssistant ? (
+                  <Bot className="w-4 h-4" />
+                ) : profile.photoURL ? (
+                  <img
+                    src={profile.photoURL}
+                    alt={profile.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <User className="w-4 h-4" />
+                )}
               </div>
 
               <div className="space-y-1">

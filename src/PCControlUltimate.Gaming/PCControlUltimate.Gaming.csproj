@@ -11,4 +11,7 @@
     <ProjectReference Include="../PCControlUltimate.Core/PCControlUltimate.Core.csproj" />
     <ProjectReference Include="../PCControlUltimate.Security/PCControlUltimate.Security.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PCControlUltimate.Tests" />
+  </ItemGroup>
 </Project>

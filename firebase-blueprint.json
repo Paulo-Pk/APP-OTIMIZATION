@@ -1,0 +1,199 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal profile and PC optimization preferences for an authenticated Google user in PC Control Ultimate.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google account or customized in profile.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address (PII strictly restricted to owner).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Avatar URL from Google account.",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "usageFocus": {
+          "type": "string",
+          "description": "Primary PC optimization goal used by the Intelligent Assistant.",
+          "enum": [
+            "competitive_gaming",
+            "aaa_gaming",
+            "work_creation",
+            "balanced"
+          ]
+        },
+        "favoriteGames": {
+          "type": "string",
+          "description": "Comma-separated list of favorite games for tailored telemetry and latency analysis.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "hardwareNotes": {
+          "type": "string",
+          "description": "User notes about cooling, monitor Hz, overclocking, or peripherals.",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "assistantCustomInstructions": {
+          "type": "string",
+          "description": "Custom instructions for the PC Control Ultimate Intelligent Assistant.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "photoURL",
+        "usageFocus",
+        "favoriteGames",
+        "hardwareNotes",
+        "assistantCustomInstructions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssistantMessage": {
+      "title": "AssistantMessage",
+      "description": "Individual chat message in the user's personal Intelligent Assistant history.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "description": "Sender role in the Intelligent Assistant conversation.",
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text content.",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "timestampLabel": {
+          "type": "string",
+          "description": "Human-readable time string (HH:mm).",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp for ordering messages."
+        }
+      },
+      "required": [
+        "userId",
+        "role",
+        "text",
+        "timestampLabel",
+        "createdAt"
+      ]
+    },
+    "AppBackupProfile": {
+      "title": "AppBackupProfile",
+      "description": "User's saved post-format Windows application backup list for 1-click WinGet restoration.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "User-friendly label for the post-format backup list (e.g. Meu PC Gamer Principal).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "apps": {
+          "type": "array",
+          "description": "Serialized list of applications in format 'name|wingetId|publisher' (max 200 items).",
+          "items": {
+            "type": "string"
+          }
+        },
+        "appCount": {
+          "type": "integer",
+          "description": "Total number of apps stored in this backup list."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the backup was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the backup was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "apps",
+        "appCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Stores each authenticated user's personal PC Control Ultimate profile and Intelligent Assistant preferences."
+    },
+    "/users/{userId}/assistantMessages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/AssistantMessage"
+      },
+      "description": "Stores the user's personal Intelligent Assistant conversation history."
+    },
+    "/users/{userId}/appBackups/{backupId}": {
+      "schema": {
+        "$ref": "#/entities/AppBackupProfile"
+      },
+      "description": "Stores the user's saved post-format Windows software backup lists for cloud sync and 1-click WinGet reinstall."
+    }
+  }
+}
