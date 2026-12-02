@@ -3,7 +3,47 @@ import { dotnetSolutionFiles } from '../data/solutionFiles';
 
 export type WindowsPackageVariant = 'installer' | 'portable';
 
-export async function exportCompleteSolutionZip(mode: WindowsPackageVariant = 'installer'): Promise<Blob> {
+const ALLOWED_GITHUB_DOWNLOAD_PREFIX =
+  'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases/download/';
+
+export interface PackageManifestInfo {
+  available: boolean;
+  source?: 'local_server' | 'github_release' | 'builder_fallback';
+  kind?: 'exe' | 'zip';
+  mime?: string;
+  filename?: string;
+  totalBytes?: number;
+  chunkSizeBytes?: number;
+  totalChunks?: number;
+  releaseTag?: string;
+  directDownloadUrl?: string;
+  githubReleasesUrl?: string;
+  githubActionsUrl?: string;
+  message?: string;
+  error?: string;
+}
+
+export async function fetchWindowsPackageManifest(
+  variant: WindowsPackageVariant
+): Promise<PackageManifestInfo | null> {
+  try {
+    const manifestRes = await fetch(
+      `/api/app-package/manifest?variant=${encodeURIComponent(variant)}`,
+      { cache: 'no-store' }
+    );
+    const contentType = manifestRes.headers.get('content-type') || '';
+    if (manifestRes.ok && contentType.includes('application/json')) {
+      return await manifestRes.json();
+    }
+  } catch {
+    // ignore network failure
+  }
+  return null;
+}
+
+export async function exportCompleteSolutionZip(
+  mode: WindowsPackageVariant = 'installer'
+): Promise<Blob> {
   try {
     const res = await fetch(`/api/solution/download-bundle?mode=${encodeURIComponent(mode)}`, {
       cache: 'no-store',
@@ -48,8 +88,21 @@ export function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+function triggerSafeDirectDownload(url: string, filename: string) {
+  if (!url.startsWith(ALLOWED_GITHUB_DOWNLOAD_PREFIX)) {
+    throw new Error('URL de download externo fora da origem oficial permitida.');
+  }
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 export interface CompiledDownloadResult {
-  mode: 'compiled_binary' | 'builder_bundle';
+  mode: 'compiled_binary' | 'github_release' | 'builder_bundle';
   variant: WindowsPackageVariant;
   filename: string;
   message: string;
@@ -59,30 +112,34 @@ export async function downloadWindowsPackage(
   variant: WindowsPackageVariant,
   onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void
 ): Promise<CompiledDownloadResult> {
-  let manifest: {
-    available: boolean;
-    kind?: 'exe' | 'zip';
-    mime?: string;
-    filename?: string;
-    totalBytes?: number;
-    chunkSizeBytes?: number;
-    totalChunks?: number;
-    message?: string;
-    error?: string;
-  } | null = null;
+  const manifest = await fetchWindowsPackageManifest(variant);
 
-  try {
-    const manifestRes = await fetch(`/api/app-package/manifest?variant=${encodeURIComponent(variant)}`, {
-      cache: 'no-store',
-    });
-    const contentType = manifestRes.headers.get('content-type') || '';
-    if (manifestRes.ok && contentType.includes('application/json')) {
-      manifest = await manifestRes.json();
-    }
-  } catch {
-    manifest = null;
+  // 1. Direct official GitHub Release binary (real compiled .EXE Setup or Portable .ZIP — zero .bat!)
+  if (
+    manifest?.available &&
+    manifest.source === 'github_release' &&
+    manifest.directDownloadUrl &&
+    manifest.directDownloadUrl.startsWith(ALLOWED_GITHUB_DOWNLOAD_PREFIX)
+  ) {
+    const filename =
+      manifest.filename ||
+      (variant === 'portable'
+        ? 'PCControlUltimate-Portable-win-x64-v2.5.zip'
+        : 'PCControlUltimate_Setup_x64_v2.5.exe');
+    onProgress?.(100, manifest.totalBytes || 100, manifest.totalBytes || 100);
+    triggerSafeDirectDownload(manifest.directDownloadUrl, filename);
+    return {
+      mode: 'github_release',
+      variant,
+      filename,
+      message:
+        variant === 'portable'
+          ? `Versão Portátil pronta (${filename}) iniciada diretamente pelo GitHub Releases! Extraia e abra PCControlUltimate.App.exe sem instalar.`
+          : `Instalador padrão Windows (${filename}) iniciado diretamente pelo GitHub Releases! Basta executar e seguir o assistente Avançar → Instalar.`,
+    };
   }
 
+  // 2. Fallback to complete 1-click Windows builder bundle when no precompiled binary exists yet
   if (!manifest || !manifest.available || !manifest.totalChunks || !manifest.totalBytes) {
     onProgress?.(35, 35, 100);
     const bundleBlob = await exportCompleteSolutionZip(variant);
@@ -106,6 +163,7 @@ export async function downloadWindowsPackage(
     };
   }
 
+  // 3. Local server-assets chunked binary transfer
   const chunks: ArrayBuffer[] = [];
   let loadedBytes = 0;
 
@@ -115,7 +173,9 @@ export async function downloadWindowsPackage(
       { cache: 'no-store' }
     );
     if (!chunkRes.ok) {
-      throw new Error(`Falha ao baixar parte ${i + 1} de ${manifest.totalChunks} (HTTP ${chunkRes.status}).`);
+      throw new Error(
+        `Falha ao baixar parte ${i + 1} de ${manifest.totalChunks} (HTTP ${chunkRes.status}).`
+      );
     }
     const chunkType = chunkRes.headers.get('content-type') || '';
     if (chunkType.includes('text/html')) {
@@ -143,7 +203,9 @@ export async function downloadWindowsPackage(
   }
 
   if (loadedBytes !== manifest.totalBytes) {
-    throw new Error(`Tamanho incompleto: recebido ${loadedBytes} bytes de ${manifest.totalBytes} bytes.`);
+    throw new Error(
+      `Tamanho incompleto: recebido ${loadedBytes} bytes de ${manifest.totalBytes} bytes.`
+    );
   }
 
   const fallbackFilename =
@@ -152,7 +214,9 @@ export async function downloadWindowsPackage(
       : 'PCControlUltimate_Setup_x64_v2.5.exe';
   const filename = manifest.filename || fallbackFilename;
   const blob = new Blob(chunks, {
-    type: manifest.mime || (manifest.kind === 'exe' ? 'application/octet-stream' : 'application/zip'),
+    type:
+      manifest.mime ||
+      (manifest.kind === 'exe' ? 'application/octet-stream' : 'application/zip'),
   });
   downloadBlob(blob, filename);
 

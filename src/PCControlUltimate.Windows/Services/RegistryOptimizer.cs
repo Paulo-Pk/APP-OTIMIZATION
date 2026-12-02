@@ -89,8 +89,7 @@ public static class RegistryOptimizer
     internal static IRegistryBackend RegistryBackend { get; set; } = new WindowsRegistryBackend();
 
     public static string AuditLogFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "Logs",
         "registry_audit.log"
     );

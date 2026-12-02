@@ -28,8 +28,7 @@ public class DatabaseService
         else
         {
             string appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PCControlUltimate",
+                PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
                 "Data"
             );
             Directory.CreateDirectory(appData);

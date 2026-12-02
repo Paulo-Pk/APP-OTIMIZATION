@@ -13,8 +13,7 @@ public class LocalizationService : INotifyPropertyChanged
     private string _currentCulture = "pt-BR";
 
     public static string PreferencesFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "user_preferences.json"
     );
 

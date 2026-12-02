@@ -85,7 +85,9 @@ export const Header: React.FC<HeaderProps> = ({
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span className="font-semibold">{t.common.nativeAgentConnected}</span>
             <span className="text-[10px] text-slate-500 font-mono">
-              ({agentStatus.platform} {agentStatus.isElevated ? '· Admin' : ''})
+              ({agentStatus.platform}
+              {agentStatus.isElevated ? ' · Admin' : ''}
+              {agentStatus.isPortable ? ' · Portátil' : ''})
             </span>
           </div>
         ) : (

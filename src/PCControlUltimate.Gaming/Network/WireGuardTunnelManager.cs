@@ -855,8 +855,7 @@ public static class WireGuardTunnelManager
                 "Não foi possível capturar as tabelas de rotas IPv4 e IPv6 antes da instalação. O túnel não será instalado porque a recuperação de rotas não poderá ser verificada.");
         }
         string configDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PCControlUltimate",
+            PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
             "Tunnels"
         );
         Directory.CreateDirectory(configDir);
@@ -1019,8 +1018,7 @@ public static class WireGuardTunnelManager
 
         string safeName = tunnelName.Trim();
         string configFilePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PCControlUltimate",
+            PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
             "Tunnels",
             $"{safeName}.conf"
         );

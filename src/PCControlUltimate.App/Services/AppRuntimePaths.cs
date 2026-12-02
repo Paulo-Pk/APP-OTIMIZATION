@@ -50,6 +50,7 @@ public static class AppRuntimePaths
 
         IsPortable = usingPortable;
         DataRoot = resolvedRoot;
+        PCControlUltimate.Core.AppDataDirectoryResolver.Configure(DataRoot, IsPortable);
         LogsDirectory = Path.Combine(DataRoot, "Logs");
         DataDirectory = Path.Combine(DataRoot, "Data");
         DatabasePath = Path.Combine(DataDirectory, "pccontrol_ultimate.db");

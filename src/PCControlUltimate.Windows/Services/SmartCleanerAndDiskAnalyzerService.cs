@@ -146,10 +146,7 @@ public static class SmartCleanerAndDiskAnalyzerService
     private static readonly object StoreLock = new();
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
-    private static string DefaultDataDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate"
-    );
+    private static string DefaultDataDirectory => PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot();
 
     public static string ExclusionsFilePath => Path.Combine(DefaultDataDirectory, "cleaner_exclusions.json");
     public static string ReceiptsFilePath => Path.Combine(DefaultDataDirectory, "cleanup_receipts.json");

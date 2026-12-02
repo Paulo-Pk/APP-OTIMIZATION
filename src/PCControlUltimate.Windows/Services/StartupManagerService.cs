@@ -53,8 +53,7 @@ public static class StartupManagerService
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public static string BackupFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "startup_backups.json"
     );
 

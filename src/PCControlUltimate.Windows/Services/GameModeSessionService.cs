@@ -54,8 +54,7 @@ public static class GameModeSessionService
     );
 
     public static string SessionFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "gamemode_session.json"
     );
 

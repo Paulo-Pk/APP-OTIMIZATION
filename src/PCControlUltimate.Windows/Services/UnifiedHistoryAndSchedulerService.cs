@@ -70,10 +70,7 @@ public static class UnifiedHistoryAndSchedulerService
 
     private static readonly Regex TimeOfDayRegex = new(@"^([01]\d|2[0-3]):[0-5]\d$", RegexOptions.Compiled);
 
-    private static string DefaultDataDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate"
-    );
+    private static string DefaultDataDir => PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot();
 
     public static string UnifiedHistoryFilePath => Path.Combine(DefaultDataDir, "unified_history.json");
     public static string SchedulesFilePath => Path.Combine(DefaultDataDir, "maintenance_schedules.json");

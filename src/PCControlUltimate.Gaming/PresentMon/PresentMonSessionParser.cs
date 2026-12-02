@@ -207,8 +207,7 @@ public static class PresentMonSessionParser
         }
 
         string outputDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PCControlUltimate",
+            PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
             "PresentMonSessions"
         );
         Directory.CreateDirectory(outputDir);

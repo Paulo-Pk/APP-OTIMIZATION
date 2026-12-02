@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Download,
@@ -9,9 +9,12 @@ import {
   FolderArchive,
   Sparkles,
   AlertCircle,
+  ExternalLink,
 } from 'lucide-react';
 import {
   downloadWindowsPackage,
+  fetchWindowsPackageManifest,
+  PackageManifestInfo,
   WindowsPackageVariant,
 } from '../../services/solutionExporter';
 
@@ -21,6 +24,11 @@ interface DownloadAppModalProps {
   onNotify?: (notice: { type: 'error' | 'success' | 'warning'; title?: string; message: string }) => void;
 }
 
+function formatSizeMb(bytes?: number): string | null {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return null;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
   isOpen,
   onClose,
@@ -28,12 +36,42 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
 }) => {
   const [activeVariant, setActiveVariant] = useState<WindowsPackageVariant | null>(null);
   const [progress, setProgress] = useState<number>(0);
+  const [installerManifest, setInstallerManifest] = useState<PackageManifestInfo | null>(null);
+  const [portableManifest, setPortableManifest] = useState<PackageManifestInfo | null>(null);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    Promise.all([
+      fetchWindowsPackageManifest('installer'),
+      fetchWindowsPackageManifest('portable'),
+    ]).then(([inst, port]) => {
+      if (cancelled) return;
+      setInstallerManifest(inst);
+      setPortableManifest(port);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
+
+  const installerReady = Boolean(
+    installerManifest?.available &&
+      (installerManifest.source === 'github_release' || installerManifest.source === 'local_server')
+  );
+  const portableReady = Boolean(
+    portableManifest?.available &&
+      (portableManifest.source === 'github_release' || portableManifest.source === 'local_server')
+  );
+  const releasesUrl =
+    installerManifest?.githubReleasesUrl ||
+    'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases';
 
   const handleDownload = async (variant: WindowsPackageVariant) => {
     if (activeVariant !== null) return;
@@ -104,8 +142,16 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 <div className="w-10 h-10 rounded-lg bg-purple-600/20 border border-purple-500/40 flex items-center justify-center">
                   <HardDriveDownload className="w-5 h-5 text-purple-300" />
                 </div>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                  Recomendado
+                <span
+                  className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded border ${
+                    installerReady
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                  }`}
+                >
+                  {installerReady
+                    ? `Pronto (.EXE${formatSizeMb(installerManifest?.totalBytes) ? ` · ${formatSizeMb(installerManifest?.totalBytes)}` : ''})`
+                    : 'Recomendado'}
                 </span>
               </div>
 
@@ -141,6 +187,8 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
               <span>
                 {activeVariant === 'installer'
                   ? `Baixando ${progress}%...`
+                  : installerReady
+                  ? 'Baixar Setup (.EXE Direto)'
                   : 'Baixar Instalador (.EXE)'}
               </span>
             </button>
@@ -154,7 +202,9 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                   <Usb className="w-5 h-5 text-emerald-300" />
                 </div>
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  Sem Instalação
+                  {portableReady
+                    ? `Pronto (.ZIP${formatSizeMb(portableManifest?.totalBytes) ? ` · ${formatSizeMb(portableManifest?.totalBytes)}` : ''})`
+                    : 'Sem Instalação'}
                 </span>
               </div>
 
@@ -162,7 +212,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 Versão Portátil (.ZIP)
               </h3>
               <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                Extraia e abra direto (<span className="text-slate-200 font-medium">inclusive de pendrive</span>), sem instalar no Windows e sem criar chaves no Registro.
+                Extraia e abra direto (<span className="text-slate-200 font-medium">inclusive de pendrive</span>), sem instalar no Windows e sem gravar nada em <code className="text-slate-300 font-mono text-[11px]">%LOCALAPPDATA%</code>.
               </p>
 
               <ul className="mt-4 space-y-2 text-xs text-slate-300">
@@ -172,7 +222,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 </li>
                 <li className="flex items-start gap-2">
                   <FolderArchive className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                  <span>Salva SQLite, logs e WebView2 em <code className="text-slate-200 font-mono text-[11px]">PortableData\</code></span>
+                  <span>Salva SQLite, logs, backups e WebView2 em <code className="text-slate-200 font-mono text-[11px]">PortableData\</code></span>
                 </li>
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
@@ -190,6 +240,8 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
               <span>
                 {activeVariant === 'portable'
                   ? `Baixando ${progress}%...`
+                  : portableReady
+                  ? 'Baixar Portátil (.ZIP Direto)'
                   : 'Baixar Versão Portátil'}
               </span>
             </button>
@@ -216,16 +268,33 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
           </div>
         )}
 
-        {/* Transparent note about GitHub Actions auto-builds vs local 1-click builder */}
-        <div className="px-6 py-3.5 bg-[#0a0c13] border-t border-slate-800/90 flex items-start gap-2.5 text-[11px] text-slate-400 leading-relaxed">
-          <Sparkles className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="text-slate-200 font-semibold">Build automático no GitHub + 1 clique local:</span>{' '}
-            Ao sincronizar com o repositório GitHub (<span className="font-mono text-purple-300">Paulo-Pk/APP-OTIMIZATION</span>), o workflow Windows gera automaticamente os arquivos prontos{' '}
-            <span className="font-mono text-slate-200">PCControlUltimate_Setup_x64_v2.5.exe</span> e{' '}
-            <span className="font-mono text-slate-200">PCControlUltimate-Portable-win-x64-v2.5.zip</span>.
-            Baixando por esta prévia web, o pacote inclui os geradores de 1 clique (<span className="font-mono text-slate-200">INSTALAR_PC_CONTROL_ULTIMATE.bat</span> e <span className="font-mono text-slate-200">CRIAR_VERSAO_PORTATIL.bat</span>).
+        {/* Transparent note + direct GitHub Releases link */}
+        <div className="px-6 py-3.5 bg-[#0a0c13] border-t border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[11px] text-slate-400 leading-relaxed">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+            <div>
+              {installerReady || portableReady ? (
+                <>
+                  <span className="text-emerald-300 font-semibold">Binários compilados no Windows detectados!</span>{' '}
+                  Os botões acima baixam diretamente o <span className="font-mono text-slate-200">.EXE</span> oficial e o <span className="font-mono text-slate-200">.ZIP</span> portátil sem precisar de <span className="font-mono text-slate-200">.bat</span>.
+                </>
+              ) : (
+                <>
+                  <span className="text-slate-200 font-semibold">Compilação automática no GitHub Releases:</span>{' '}
+                  Assim que sincronizar este projeto no GitHub, os arquivos prontos (<span className="font-mono text-slate-200">PCControlUltimate_Setup_x64_v2.5.exe</span> e <span className="font-mono text-slate-200">Portable .zip</span>) passam a baixar direto sem <span className="font-mono text-slate-200">.bat</span>.
+                </>
+              )}
+            </div>
           </div>
+          <a
+            href={releasesUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-purple-500/35 text-purple-300 hover:text-purple-100 font-semibold transition-colors"
+          >
+            <span>GitHub Releases</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
         </div>
       </div>
     </div>

@@ -171,8 +171,7 @@ public static class RegistrySnapshotEngine
     public const string CurrentFormatVersion = "2.2";
 
     public static string BackupDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "Backups"
     );
 

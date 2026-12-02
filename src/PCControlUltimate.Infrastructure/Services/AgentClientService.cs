@@ -26,8 +26,7 @@ public class AgentClientService : IDisposable
     public string OperatingSystem { get; private set; } = "Windows 10/11";
 
     private static string ProtectedTokenFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "agent_session.dpapi"
     );
 

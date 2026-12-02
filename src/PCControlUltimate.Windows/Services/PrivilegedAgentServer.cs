@@ -69,14 +69,12 @@ public class PrivilegedAgentServer : IDisposable
     public TokenProtectionResult TokenProtectionStatus { get; }
 
     public static string ProtectedTokenFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "agent_session.dpapi"
     );
 
     public static string AuditLogFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "Logs",
         "agent_audit.log"
     );
@@ -544,6 +542,7 @@ public class PrivilegedAgentServer : IDisposable
                     version = "2.5.0",
                     os = Environment.OSVersion.ToString(),
                     isElevated = UacElevationBridge.IsRunningAsAdministrator(),
+                    isPortable = PCControlUltimate.Core.AppDataDirectoryResolver.IsPortable,
                     isAuthenticated = isAuth,
                     authenticated = isAuth,
                     isTokenDpapiProtected = TokenProtectionStatus.DpapiProtected,

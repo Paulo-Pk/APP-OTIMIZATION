@@ -61,12 +61,19 @@ public static class RegistryStateLedger
 {
     private static readonly object _syncRoot = new();
 
-    public static string LedgerFilePath { get; set; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
-        "StateLedger",
-        "tweak_state_ledger.dpapi"
-    );
+    private static string? _ledgerFilePathOverride;
+
+    public static string LedgerFilePath
+    {
+        get => !string.IsNullOrWhiteSpace(_ledgerFilePathOverride)
+            ? _ledgerFilePathOverride
+            : Path.Combine(
+                PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
+                "StateLedger",
+                "tweak_state_ledger.dpapi"
+            );
+        set => _ledgerFilePathOverride = value;
+    }
 
     internal static Func<string, string, TokenProtectionResult> ProtectedTokenWriter { get; set; } = IntegrityVerifier.SaveProtectedSessionTokenWithReport;
     internal static Func<string, string?> ProtectedTokenReader { get; set; } = IntegrityVerifier.ReadProtectedSessionToken;

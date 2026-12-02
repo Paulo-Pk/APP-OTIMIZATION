@@ -181,13 +181,13 @@ jobs:
           retention-days: 14
 
       - name: 13. Publish GitHub Release with Setup .EXE & Portable .ZIP
-        if: success() && (startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true)
+        if: success() && (github.event_name == 'push' || inputs.create_release == true)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v2.5.0" }
-          $notes = "PC Control Ultimate $tag (feito por Paulo_PK)`n`n- **PCControlUltimate_Setup_x64_v2.5.exe**: Instalador padrao do Windows (assistente Avancar -> Instalar, atalhos e desinstalador oficial).`n- **PCControlUltimate-Portable-win-x64-v2.5.zip**: Versao Portatil sem instalacao (extraia e abra PCControlUltimate.App.exe; dados salvos em PortableData\)."
+          $notes = "PC Control Ultimate $tag (feito por Paulo_PK)`n`n- **PCControlUltimate_Setup_x64_v2.5.exe**: Instalador padrao do Windows (assistente Avancar -> Instalar, atalhos e desinstalador oficial).`n- **PCControlUltimate-Portable-win-x64-v2.5.zip**: Versao Portatil sem instalacao (extraia e abra PCControlUltimate.App.exe; todos os dados salvos em PortableData\)."
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag `

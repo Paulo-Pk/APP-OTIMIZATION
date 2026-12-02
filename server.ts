@@ -76,6 +76,96 @@ async function startServer() {
     return null;
   };
 
+  const GITHUB_REPO = 'Paulo-Pk/APP-OTIMIZATION';
+  const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+  const GITHUB_ACTIONS_URL = `https://github.com/${GITHUB_REPO}/actions`;
+  const ALLOWED_RELEASE_DOWNLOAD_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
+
+  interface GitHubReleaseAssetInfo {
+    filename: string;
+    size: number;
+    downloadUrl: string;
+    kind: 'exe' | 'zip';
+    releaseTag: string;
+  }
+
+  let githubReleaseCache: {
+    fetchedAt: number;
+    installer: GitHubReleaseAssetInfo | null;
+    portable: GitHubReleaseAssetInfo | null;
+  } | null = null;
+
+  const resolveGitHubReleaseAsset = async (
+    variant: 'installer' | 'portable'
+  ): Promise<GitHubReleaseAssetInfo | null> => {
+    const CACHE_TTL_MS = 5 * 60 * 1000;
+    if (githubReleaseCache && Date.now() - githubReleaseCache.fetchedAt < CACHE_TTL_MS) {
+      return variant === 'portable' ? githubReleaseCache.portable : githubReleaseCache.installer;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'PCControlUltimate-Web',
+        },
+      });
+      clearTimeout(timeout);
+
+      if (!response.ok) {
+        githubReleaseCache = { fetchedAt: Date.now(), installer: null, portable: null };
+        return null;
+      }
+
+      const data: any = await response.json();
+      const assets: any[] = Array.isArray(data?.assets) ? data.assets : [];
+      const releaseTag = typeof data?.tag_name === 'string' ? data.tag_name : 'v2.5.0';
+
+      const pickSafeAsset = (
+        matcher: (name: string) => boolean,
+        kind: 'exe' | 'zip'
+      ): GitHubReleaseAssetInfo | null => {
+        const match = assets.find((a) => {
+          const name = typeof a?.name === 'string' ? a.name : '';
+          const url = typeof a?.browser_download_url === 'string' ? a.browser_download_url : '';
+          return (
+            matcher(name.toLowerCase()) &&
+            url.startsWith(ALLOWED_RELEASE_DOWNLOAD_PREFIX) &&
+            typeof a?.size === 'number' &&
+            a.size > 0
+          );
+        });
+        if (!match) return null;
+        return {
+          filename: String(match.name),
+          size: Number(match.size),
+          downloadUrl: String(match.browser_download_url),
+          kind,
+          releaseTag,
+        };
+      };
+
+      const installer = pickSafeAsset(
+        (name) => name.includes('setup') && name.endsWith('.exe'),
+        'exe'
+      );
+      const portable = pickSafeAsset(
+        (name) => name.includes('portable') && name.endsWith('.zip'),
+        'zip'
+      );
+
+      githubReleaseCache = { fetchedAt: Date.now(), installer, portable };
+      return variant === 'portable' ? portable : installer;
+    } catch {
+      clearTimeout(timeout);
+      githubReleaseCache = { fetchedAt: Date.now(), installer: null, portable: null };
+      return null;
+    }
+  };
+
   app.get('/api/app-package/manifest', async (req: Request, res: Response) => {
     const variant: 'installer' | 'portable' =
       String(req.query.variant || '').toLowerCase() === 'portable' ? 'portable' : 'installer';
@@ -87,6 +177,7 @@ async function startServer() {
       const totalChunks = Math.ceil(asset.size / CHUNK_SIZE_BYTES);
       return res.json({
         available: true,
+        source: 'local_server',
         variant,
         kind: asset.kind,
         mime: asset.mime,
@@ -94,17 +185,34 @@ async function startServer() {
         totalBytes: asset.size,
         chunkSizeBytes: CHUNK_SIZE_BYTES,
         totalChunks,
-        githubReleasesUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases',
-        githubActionsUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/actions',
+        githubReleasesUrl: GITHUB_RELEASES_URL,
+        githubActionsUrl: GITHUB_ACTIONS_URL,
+      });
+    }
+
+    const ghAsset = await resolveGitHubReleaseAsset(variant);
+    if (ghAsset) {
+      return res.json({
+        available: true,
+        source: 'github_release',
+        variant,
+        kind: ghAsset.kind,
+        filename: ghAsset.filename,
+        totalBytes: ghAsset.size,
+        releaseTag: ghAsset.releaseTag,
+        directDownloadUrl: ghAsset.downloadUrl,
+        githubReleasesUrl: GITHUB_RELEASES_URL,
+        githubActionsUrl: GITHUB_ACTIONS_URL,
       });
     }
 
     return res.status(200).json({
       available: false,
+      source: 'builder_fallback',
       variant,
       reason: 'NOT_BUNDLED_IN_REPO',
-      githubReleasesUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases',
-      githubActionsUrl: 'https://github.com/Paulo-Pk/APP-OTIMIZATION/actions',
+      githubReleasesUrl: GITHUB_RELEASES_URL,
+      githubActionsUrl: GITHUB_ACTIONS_URL,
       message:
         variant === 'portable'
           ? 'O binário portátil compilado é gerado no Windows (via GitHub Actions ou CRIAR_VERSAO_PORTATIL.bat). Baixe o pacote gerador portátil para criar a pasta sem instalação em 1 clique.'

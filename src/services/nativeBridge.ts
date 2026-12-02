@@ -6,6 +6,7 @@ export interface NativeAgentStatus {
   version: string | null;
   platform: string;
   isElevated: boolean;
+  isPortable: boolean;
   agentUrl: string;
 }
 
@@ -31,6 +32,12 @@ export function isDesktopApp(): boolean {
   );
 }
 
+export function isPortableMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as { __PCCONTROL_PORTABLE_MODE__?: boolean };
+  return win.__PCCONTROL_PORTABLE_MODE__ === true;
+}
+
 class NativeBridgeService {
   private agentStatus: NativeAgentStatus = {
     isConnected: false,
@@ -38,6 +45,7 @@ class NativeBridgeService {
     version: null,
     platform: 'Web / Sandbox (Agente Desconectado)',
     isElevated: false,
+    isPortable: isPortableMode(),
     agentUrl: LOCAL_AGENT_URL,
   };
 
@@ -78,6 +86,7 @@ class NativeBridgeService {
       previous.version !== nextStatus.version ||
       previous.platform !== nextStatus.platform ||
       previous.isElevated !== nextStatus.isElevated ||
+      previous.isPortable !== nextStatus.isPortable ||
       previous.agentUrl !== nextStatus.agentUrl;
 
     this.agentStatus = nextStatus;
@@ -139,6 +148,7 @@ class NativeBridgeService {
           version: data.version || '2.5.0',
           platform: data.os || 'Windows 10/11 x64',
           isElevated: data.isElevated === true,
+          isPortable: data.isPortable === true || isPortableMode(),
           agentUrl: LOCAL_AGENT_URL,
         });
         return isAuthenticated;
@@ -155,6 +165,7 @@ class NativeBridgeService {
       version: null,
       platform: 'Web / Sandbox (Agente Desconectado)',
       isElevated: false,
+      isPortable: isPortableMode(),
       agentUrl: LOCAL_AGENT_URL,
     });
     return false;

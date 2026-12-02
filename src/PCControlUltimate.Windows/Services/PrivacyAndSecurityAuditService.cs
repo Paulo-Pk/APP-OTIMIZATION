@@ -76,8 +76,7 @@ public static class PrivacyAndSecurityAuditService
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public static string PrivacyBackupFilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PCControlUltimate",
+        PCControlUltimate.Core.AppDataDirectoryResolver.GetAppDataRoot(),
         "privacy_backups.json"
     );
 
