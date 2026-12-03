@@ -4,8 +4,8 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- Request Administrator privileges on launch so LibreHardwareMonitor Ring-0 sensors (CPU/GPU/NVMe temperatures), Registry Tweaks, and System Doctor work immediately -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <!-- Launch as standard user (asInvoker) so Portable and Installed editions open without UAC prompts; features requiring elevation use on-demand UAC -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>
