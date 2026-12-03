@@ -4,20 +4,17 @@ on:
   push:
     branches:
       - main
-      - master
     tags:
       - 'v*'
   pull_request:
     branches:
       - main
-      - master
-      - 'feature/**'
   workflow_dispatch:
     inputs:
       create_release:
         description: 'Publicar tambem nos GitHub Releases (tag v2.5.0)'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -61,10 +58,22 @@ jobs:
             exit 1
           }
 
-      - name: 6. Build Solution & Run Automated xUnit Tests (Release x64)
+      - name: 6a. Build Solution (Release x64)
         run: |
           dotnet build PCControlUltimate.sln -c Release -p:Platform=x64
+
+      - name: 6b. Run Automated xUnit Tests (Release x64)
+        run: |
           dotnet test PCControlUltimate.sln -c Release -p:Platform=x64 --no-build --verbosity normal --logger "trx;LogFileName=test-results.trx"
+
+      - name: 6c. Upload Test Diagnostics on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xUnit-Test-Results-Failure
+          path: '**/TestResults/*.trx'
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 7. Publish Native WPF Application (Windows x64 Self-Contained)
         if: github.event_name != 'pull_request'
@@ -186,18 +195,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = 'Continue'
           $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v2.5.0" }
           $notes = "PC Control Ultimate $tag (feito por Paulo_PK)`n`n- **PCControlUltimate_Setup_x64_v2.5.exe**: Instalador padrao do Windows (assistente Avancar -> Instalar, atalhos e desinstalador oficial).`n- **PCControlUltimate-Portable-win-x64-v2.5.zip**: Versao Portatil sem instalacao (extraia e abra PCControlUltimate.App.exe; todos os dados salvos em PortableData\)."
-          gh release view $tag 2>$null
+          gh release view $tag > $null 2>&1
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag `
               "artifacts/installer/PCControlUltimate_Setup_x64_v2.5.exe" `
               "artifacts/PCControlUltimate-Portable-win-x64-v2.5.zip" `
               --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             gh release create $tag `
               "artifacts/installer/PCControlUltimate_Setup_x64_v2.5.exe" `
               "artifacts/PCControlUltimate-Portable-win-x64-v2.5.zip" `
+              --target "${{ github.sha }}" `
               --title "PC Control Ultimate $tag" `
               --notes $notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

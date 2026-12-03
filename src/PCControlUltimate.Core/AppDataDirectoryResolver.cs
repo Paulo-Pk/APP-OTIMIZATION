@@ -7,7 +7,7 @@ namespace PCControlUltimate.Core;
 /// Central application data root resolver shared across all PC Control Ultimate libraries.
 /// In standard installed mode this resolves to %LOCALAPPDATA%\PCControlUltimate.
 /// In Portable mode (when portable.mode exists next to the executable or --portable is passed),
-/// AppRuntimePaths configures this resolver to point to <AppBaseDir>\PortableData so zero
+/// AppRuntimePaths configures this resolver to point to AppBaseDir\PortableData so zero
 /// application state, logs, backups, or DPAPI session tokens leak into %LOCALAPPDATA%.
 /// </summary>
 public static class AppDataDirectoryResolver

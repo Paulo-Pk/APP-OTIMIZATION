@@ -33,6 +33,7 @@ public class RegistryOptimizerTests : IDisposable
     public void Dispose()
     {
         RegistryStateLedger.ClearLedgerForTesting();
+        RegistryStateLedger.LedgerFilePath = string.Empty;
         RegistryOptimizer.RegistryBackend = new WindowsRegistryBackend();
         RegistryStateLedger.ProtectedTokenWriter = PCControlUltimate.Security.IntegrityVerifier.SaveProtectedSessionTokenWithReport;
         RegistryStateLedger.ProtectedTokenReader = PCControlUltimate.Security.IntegrityVerifier.ReadProtectedSessionToken;
