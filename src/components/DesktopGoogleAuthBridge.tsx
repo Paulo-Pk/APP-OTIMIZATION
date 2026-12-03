@@ -37,7 +37,15 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
       setMessage('Enviando confirmação segura para o PC Control Ultimate instalado...');
 
       const safePort = Number.isInteger(agentPort) && agentPort >= 1024 && agentPort <= 65535 ? agentPort : 52194;
-      const response = await fetch(`http://127.0.0.1:${safePort}/api/auth/google/complete`, {
+      const isSameOriginLoopback =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+        Number(window.location.port || (window.location.protocol === 'https:' ? '443' : '80')) === safePort;
+      const callbackUrl = isSameOriginLoopback
+        ? `${window.location.origin}/api/auth/google/complete`
+        : `http://127.0.0.1:${safePort}/api/auth/google/complete`;
+
+      const response = await fetch(callbackUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -66,6 +74,10 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
       const code = err?.code || '';
       if (code === 'auth/popup-closed-by-user') {
         setMessage('A janela do Google foi fechada antes de finalizar o login. Clique novamente para tentar outra vez.');
+      } else if (code === 'auth/popup-blocked') {
+        setMessage('O navegador bloqueou o pop-up do Google. Permita pop-ups para localhost e clique novamente.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setMessage('Este domínio não está autorizado no Firebase Auth. Use http://localhost para concluir o login.');
       } else {
         setMessage(
           err?.message ||

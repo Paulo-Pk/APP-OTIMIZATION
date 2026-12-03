@@ -28,7 +28,8 @@ public class PrivilegedAgentServer : IDisposable
         public RequestBodyTooLargeException() : base("Request body exceeds maximum allowed size of 64 KB.") { }
     }
 
-    private readonly HttpListener _listener;
+    private HttpListener _listener;
+    private bool _localhostPrefixBound;
     private readonly IHardwareMonitorService? _hardwareMonitor;
     private readonly NetworkDiagnosticsService _networkDiagnostics;
     private readonly WingetSoftwareCenterService _softwareCenter = new();
@@ -139,9 +140,30 @@ public class PrivilegedAgentServer : IDisposable
             if (_listener.IsListening) return;
 
             var cts = new CancellationTokenSource();
-            _listener.Start();
+            _listener.Prefixes.Clear();
+            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+            _listener.Prefixes.Add($"http://localhost:{Port}/");
+            try
+            {
+                _listener.Start();
+                _localhostPrefixBound = true;
+            }
+            catch (HttpListenerException)
+            {
+                try { _listener.Close(); } catch { }
+                _listener = new HttpListener();
+                _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+                _listener.Start();
+                _localhostPrefixBound = false;
+            }
+
             _cts = cts;
-            WriteAuditLog("SERVER_START", $"Listening exclusively on http://127.0.0.1:{Port}/");
+            WriteAuditLog(
+                "SERVER_START",
+                _localhostPrefixBound
+                    ? $"Listening exclusively on http://127.0.0.1:{Port}/ and http://localhost:{Port}/"
+                    : $"Listening exclusively on http://127.0.0.1:{Port}/"
+            );
             _ = Task.Run(() => ListenLoopAsync(cts.Token));
         }
     }
@@ -468,7 +490,7 @@ public class PrivilegedAgentServer : IDisposable
             {
                 bool isOAuthCallbackRoute = path == "/api/auth/google/complete";
                 bool isOriginAllowed = AllowedOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase)) ||
-                    (isOAuthCallbackRoute && AllowedOAuthCallbackOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase)));
+                    (isOAuthCallbackRoute && IsAllowedOAuthCallbackOrigin(origin));
                 if (!isOriginAllowed)
                 {
                     WriteAuditLog("SECURITY_REJECT", $"Unauthorized Origin blocked: {origin}");
@@ -497,11 +519,19 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
+            // Self-hosted loopback static asset delivery for the desktop Google OAuth bridge (eliminates external 404 preview dependency)
+            if (req.HttpMethod == "GET" && !path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+            {
+                if (await TryServeDesktopAuthBridgeAssetAsync(req, res, path, cancellationToken))
+                {
+                    return;
+                }
+            }
+
             // One-time-state Google OAuth loopback completion endpoint (strictly origin-locked to authorized Firebase bridge origins)
             if (path == "/api/auth/google/complete" && req.HttpMethod == "POST")
             {
-                if (string.IsNullOrWhiteSpace(origin) ||
-                    !AllowedOAuthCallbackOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase)))
+                if (string.IsNullOrWhiteSpace(origin) || !IsAllowedOAuthCallbackOrigin(origin))
                 {
                     await SendJsonAsync(res, new { success = false, error = "OAUTH_ORIGIN_FORBIDDEN" }, 403);
                     return;
@@ -1085,9 +1115,13 @@ public class PrivilegedAgentServer : IDisposable
                         string requestedBase = doc.RootElement.TryGetProperty("authBaseUrl", out var baseEl)
                             ? (baseEl.GetString() ?? "").Trim().TrimEnd('/')
                             : string.Empty;
-                        string bridgeBaseUrl = AllowedOAuthCallbackOrigins.FirstOrDefault(o =>
-                            string.Equals(o, requestedBase, StringComparison.OrdinalIgnoreCase))
-                            ?? DefaultDesktopAuthBridgeBaseUrl;
+                        bool hasLocalWebRoot = File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html"));
+                        string localBridgeBase = _localhostPrefixBound
+                            ? $"http://localhost:{Port}"
+                            : $"http://127.0.0.1:{Port}";
+                        string bridgeBaseUrl = !string.IsNullOrWhiteSpace(requestedBase) && IsAllowedOAuthCallbackOrigin(requestedBase)
+                            ? requestedBase
+                            : (hasLocalWebRoot ? localBridgeBase : DefaultDesktopAuthBridgeBaseUrl);
 
                         _googleAuthSessions[state] = new DesktopGoogleAuthSession
                         {
@@ -1767,6 +1801,110 @@ public class PrivilegedAgentServer : IDisposable
             File.AppendAllText(AuditLogFilePath, line + Environment.NewLine, Encoding.UTF8);
         }
         catch { }
+    }
+
+    private bool IsAllowedOAuthCallbackOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin)) return false;
+        if (string.Equals(origin, $"http://localhost:{Port}", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, $"http://127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return AllowedOAuthCallbackOrigins.Any(o => string.Equals(o, origin, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static async Task<bool> TryServeDesktopAuthBridgeAssetAsync(
+        HttpListenerRequest req,
+        HttpListenerResponse res,
+        string normalizedPath,
+        CancellationToken cancellationToken)
+    {
+        string webRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "wwwroot"));
+        if (!Directory.Exists(webRoot))
+        {
+            return false;
+        }
+
+        string? relativeAssetPath = null;
+        if (normalizedPath == "/" || normalizedPath == "/index.html")
+        {
+            string? desktopAuthFlag = req.QueryString["desktop_auth"];
+            if (!string.Equals(desktopAuthFlag, "1", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            relativeAssetPath = "index.html";
+        }
+        else if (normalizedPath.StartsWith("/assets/", StringComparison.Ordinal) ||
+                 normalizedPath == "/favicon.ico" ||
+                 normalizedPath == "/manifest.json")
+        {
+            string rawPath = req.Url?.AbsolutePath ?? string.Empty;
+            relativeAssetPath = rawPath.TrimStart('/');
+        }
+        else
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(relativeAssetPath) ||
+            relativeAssetPath.Contains("..", StringComparison.Ordinal) ||
+            relativeAssetPath.Contains('\\', StringComparison.Ordinal))
+        {
+            res.StatusCode = 400;
+            res.Close();
+            return true;
+        }
+
+        string candidatePath = Path.GetFullPath(Path.Combine(webRoot, relativeAssetPath));
+        string webRootPrefix = webRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? webRoot
+            : webRoot + Path.DirectorySeparatorChar;
+        if (!candidatePath.StartsWith(webRootPrefix, StringComparison.OrdinalIgnoreCase) || !File.Exists(candidatePath))
+        {
+            res.StatusCode = 404;
+            res.Close();
+            return true;
+        }
+
+        string ext = Path.GetExtension(candidatePath).ToLowerInvariant();
+        string? contentType = ext switch
+        {
+            ".html" => "text/html; charset=utf-8",
+            ".js" or ".mjs" => "application/javascript; charset=utf-8",
+            ".css" => "text/css; charset=utf-8",
+            ".svg" => "image/svg+xml",
+            ".png" => "image/png",
+            ".ico" => "image/x-icon",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            ".woff" => "font/woff",
+            ".woff2" => "font/woff2",
+            ".json" => "application/json; charset=utf-8",
+            _ => null
+        };
+
+        if (contentType == null)
+        {
+            res.StatusCode = 403;
+            res.Close();
+            return true;
+        }
+
+        try
+        {
+            byte[] fileBytes = await File.ReadAllBytesAsync(candidatePath, cancellationToken);
+            res.StatusCode = 200;
+            res.ContentType = contentType;
+            res.AddHeader("Cache-Control", ext == ".html" ? "no-store" : "private, max-age=300");
+            res.ContentLength64 = fileBytes.Length;
+            await res.OutputStream.WriteAsync(fileBytes, cancellationToken);
+            res.Close();
+        }
+        catch { }
+
+        return true;
     }
 
     private void PruneExpiredGoogleAuthSessions()
