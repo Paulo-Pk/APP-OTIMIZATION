@@ -558,6 +558,39 @@ public static class GameNetworkAcceleratorService
                     }
                 }
             }
+
+            // Fallback: check standard "<drive>:\Riot Games" folders for VALORANT / League of Legends
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (!drive.IsReady || drive.DriveType != DriveType.Fixed) continue;
+                    string riotRoot = Path.Combine(drive.RootDirectory.FullName, "Riot Games");
+                    if (!Directory.Exists(riotRoot)) continue;
+
+                    foreach (string subDir in Directory.EnumerateDirectories(riotRoot, "*", SearchOption.TopDirectoryOnly))
+                    {
+                        string folderName = Path.GetFileName(subDir);
+                        if (string.IsNullOrWhiteSpace(folderName) ||
+                            string.Equals(folderName, "Riot Client", StringComparison.OrdinalIgnoreCase) ||
+                            IsDlcOrNonGameCatalogEntry(folderName))
+                        {
+                            continue;
+                        }
+
+                        string title = folderName.Equals("VALORANT", StringComparison.OrdinalIgnoreCase) ? "VALORANT"
+                            : folderName.Equals("League of Legends", StringComparison.OrdinalIgnoreCase) ? "League of Legends"
+                            : folderName;
+                        string appId = "riot-" + Regex.Replace(title.ToLowerInvariant(), @"[^a-z0-9]+", "-").Trim('-');
+                        string key = "Riot Games:" + appId;
+                        if (!games.ContainsKey(key))
+                        {
+                            games[key] = new InstalledGameEntry(title, "Riot Games", Path.GetFullPath(subDir), appId, null, true);
+                        }
+                    }
+                }
+                catch { }
+            }
         }
         catch { /* Riot Games is optional. */ }
     }

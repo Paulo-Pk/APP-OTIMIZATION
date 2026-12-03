@@ -12,6 +12,7 @@ import {
 import { HardwareTelemetry } from '../../types';
 import { useI18n } from '../../i18n';
 import { useUserProfile, AssistantChatMessage } from '../../contexts/UserProfileContext';
+import { nativeBridge } from '../../services/nativeBridge';
 
 interface AiAssistantViewProps {
   telemetry: HardwareTelemetry;
@@ -24,9 +25,7 @@ const USAGE_FOCUS_LABELS: Record<string, string> = {
   balanced: 'Equilibrado Diário',
 };
 
-export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
-  telemetry,
-}) => {
+export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) => {
   const { t } = useI18n();
   const {
     profile,
@@ -40,8 +39,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   const [input, setInput] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isDesktopAgentConnected, setIsDesktopAgentConnected] = useState<boolean>(
+    nativeBridge.getStatus().isConnected
+  );
 
-  // Initialize greeting if history is empty
+  useEffect(() => {
+    const unsub = nativeBridge.subscribe((status) => {
+      setIsDesktopAgentConnected(status.isConnected);
+    });
+    return unsub;
+  }, []);
+
   useEffect(() => {
     if (chatHistory.length === 0) {
       void appendChatMessage({
@@ -84,47 +92,77 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     if (!customText) setInput('');
     setIsLoading(true);
 
+    const payload = {
+      hardwareData: telemetry,
+      userQuestion: textToSend,
+      userProfile: profile.isConnected
+        ? {
+            displayName: profile.displayName,
+            usageFocus: USAGE_FOCUS_LABELS[profile.usageFocus] || profile.usageFocus,
+            favoriteGames: profile.favoriteGames,
+            hardwareNotes: profile.hardwareNotes,
+            assistantCustomInstructions: profile.assistantCustomInstructions,
+            isGoogleAuthenticated: profile.isGoogleAuthenticated,
+          }
+        : null,
+      diagnosticLogs: [
+        { component: 'GPU', deltaT: telemetry.gpu.hotspot - telemetry.gpu.temperature },
+        { component: 'CPU', load: telemetry.cpu.load, temp: telemetry.cpu.temperature },
+      ],
+    };
+
     try {
-      const response = await fetch('/api/ai/diagnose', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hardwareData: telemetry,
-          userQuestion: textToSend,
-          userProfile: profile.isConnected
-            ? {
-                displayName: profile.displayName,
-                usageFocus: USAGE_FOCUS_LABELS[profile.usageFocus] || profile.usageFocus,
-                favoriteGames: profile.favoriteGames,
-                hardwareNotes: profile.hardwareNotes,
-                assistantCustomInstructions: profile.assistantCustomInstructions,
-                isGoogleAuthenticated: profile.isGoogleAuthenticated,
-              }
-            : null,
-          diagnosticLogs: [
-            { component: 'GPU', deltaT: telemetry.gpu.hotspot - telemetry.gpu.temperature },
-            { component: 'CPU', load: telemetry.cpu.load, temp: telemetry.cpu.temperature },
-          ],
-        }),
-      });
+      let replyText = '';
 
-      const data = await response.json();
-      const replyText = data.response || t.aiAssistant.genericError;
+      if (nativeBridge.getStatus().isConnected) {
+        const localResult = await nativeBridge.askLocalAssistant(payload);
+        if (localResult?.success && localResult.response) {
+          replyText = localResult.response;
+        } else {
+          // Fallback attempt to same-origin /api/ai/diagnose if running alongside dev server
+          try {
+            const response = await fetch('/api/ai/diagnose', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            if (response.ok) {
+              const data = await response.json();
+              replyText = data.response || '';
+            }
+          } catch {
+            // ignore fallback failure
+          }
+          if (!replyText) {
+            replyText =
+              localResult?.error ||
+              'Não foi possível obter resposta do Assistente Local nesta tentativa. Tente novamente em alguns segundos.';
+          }
+        }
+      } else {
+        const response = await fetch('/api/ai/diagnose', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        replyText = data.response || t.aiAssistant.genericError;
+      }
 
-      const assistantMsg: AssistantChatMessage = {
+      await appendChatMessage({
         role: 'assistant',
         text: replyText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-
-      await appendChatMessage(assistantMsg);
+      });
     } catch {
-      const errorMsg: AssistantChatMessage = {
+      await appendChatMessage({
         role: 'assistant',
-        text: t.aiAssistant.offlineError,
+        text: 'Serviço de IA temporariamente indisponível. Verifique se o Agente Windows Local está conectado e tente novamente.',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-      await appendChatMessage(errorMsg);
+      });
     } finally {
       setIsLoading(false);
     }
@@ -138,13 +176,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           <div className="flex items-center gap-2 text-xs uppercase tracking-wider text-purple-400 font-bold">
             <Brain className="w-4 h-4" /> {t.aiAssistant.subtitle}
           </div>
-          <h1 className="text-lg font-black text-white mt-0.5">
-            {t.aiAssistant.title}
-          </h1>
+          <h1 className="text-lg font-black text-white mt-0.5">{t.aiAssistant.title}</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Personal Profile / Google Account Status Pill */}
           {profile.isConnected ? (
             <div className="flex items-center gap-2 bg-[#0c0e17] px-3 py-1.5 rounded-lg border border-emerald-500/40 text-xs">
               {profile.photoURL ? (
@@ -157,16 +192,11 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               ) : (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
               )}
-              <span className="text-emerald-300 font-semibold">
-                Perfil: {profile.displayName}
-              </span>
-              <span className="text-slate-500 font-mono text-[10px] hidden sm:inline">
-                · {USAGE_FOCUS_LABELS[profile.usageFocus] || profile.usageFocus}
-              </span>
+              <span className="text-emerald-300 font-semibold">Perfil: {profile.displayName}</span>
               <button
                 onClick={openProfileModal}
                 className="text-purple-400 hover:text-purple-200 ml-1 cursor-pointer"
-                title="Configurar Perfil Pessoal do Intelligent Assistant"
+                title="Configurar Perfil Pessoal"
               >
                 <Settings className="w-3.5 h-3.5" />
               </button>
@@ -179,14 +209,14 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                 className="text-purple-300 hover:text-white font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <User className="w-3.5 h-3.5 text-purple-400" />
-                <span>{isSigningIn ? 'Conectando Google...' : 'Logar com Google'}</span>
+                <span>{isSigningIn ? 'Conectando Google...' : 'Entrar com Google'}</span>
               </button>
               <span className="text-slate-600">·</span>
               <button
                 onClick={openProfileModal}
                 className="text-slate-400 hover:text-purple-300 underline cursor-pointer text-[11px]"
               >
-                Configurar Perfil
+                Perfil
               </button>
             </div>
           )}
@@ -204,7 +234,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
           <div className="flex items-center gap-2 text-xs text-purple-300 font-mono bg-[#0c0e17] px-3 py-1.5 rounded-lg border border-purple-900/50">
             <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-            <span>{t.aiAssistant.engineNotice}</span>
+            <span>
+              {isDesktopAgentConnected ? 'Assistente Local · Telemetria Real' : 'Gemini AI'}
+            </span>
           </div>
         </div>
       </div>
@@ -216,9 +248,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
           return (
             <div
               key={msg.id || idx}
-              className={`flex gap-3 max-w-3xl ${
-                isAssistant ? '' : 'ml-auto flex-row-reverse'
-              }`}
+              className={`flex gap-3 max-w-3xl ${isAssistant ? '' : 'ml-auto flex-row-reverse'}`}
             >
               <div
                 className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold overflow-hidden ${

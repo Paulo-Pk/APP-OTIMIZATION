@@ -1,4 +1,11 @@
-import { HardwareTelemetry, DriverInfo, RegistryTweakInspection } from '../types';
+import {
+  HardwareTelemetry,
+  DriverInfo,
+  RegistryTweakInspection,
+  PeripheralInventory,
+  DisplayMonitorEntry,
+  PeripheralDeviceEntry,
+} from '../types';
 
 export interface NativeAgentStatus {
   isConnected: boolean;
@@ -100,8 +107,8 @@ class NativeBridgeService {
       path === '/api/presentmon/capture' ? 135 * 1000 :
       path === '/api/debloat/purge' || path === '/api/cleaner/purge-extended' || path === '/api/cleaner/delete-selected' || path === '/api/disk/analyze' || path === '/api/disk/duplicates' ? 120 * 1000 :
       path === '/api/debloat/scan' || path === '/api/cleaner/extended-scan' || path === '/api/cleaner/preview' || path === '/api/software/upgrades' || path === '/api/snapshot/create' || path === '/api/snapshot/restore' || path === '/api/diagnostics/repair' ? 60 * 1000 :
-      path === '/api/drivers' || path === '/api/games/discover' || path === '/api/software/installed' || path === '/api/security/posture' || path === '/api/disk/smart' || path === '/api/network/throughput' || path === '/api/network/game-targets' || path === '/api/network/diagnostics' ? 45 * 1000 :
-      path === '/api/tweaks/inspect' || path === '/api/diagnostics/system-doctor' || path === '/api/processes/monitor' || path === '/api/startup/list' || path === '/api/privacy/inspect' ? 30 * 1000 :
+      path === '/api/drivers' || path === '/api/drivers/check-updates' || path === '/api/games/discover' || path === '/api/software/installed' || path === '/api/security/posture' || path === '/api/disk/smart' || path === '/api/network/throughput' || path === '/api/network/game-targets' || path === '/api/network/diagnostics' ? 45 * 1000 :
+      path === '/api/tweaks/inspect' || path === '/api/diagnostics/system-doctor' || path === '/api/processes/monitor' || path === '/api/startup/list' || path === '/api/privacy/inspect' || path === '/api/peripherals/devices' || path === '/api/ai/diagnose' ? 30 * 1000 :
       15 * 1000;
 
     // Keep the deadline active while the caller consumes the response body,
@@ -494,13 +501,30 @@ class NativeBridgeService {
     }
   }
 
-  public async discoverInstalledGames(): Promise<Array<{ title: string; launcher: string; installLocation: string; appId: string; executablePath: string | null; isInstalled: boolean }> | null> {
+  public async discoverInstalledGames(): Promise<Array<{
+    title: string;
+    launcher: string;
+    installLocation: string;
+    appId: string;
+    executablePath: string | null;
+    isInstalled: boolean;
+    coverImageUrl?: string | null;
+  }> | null> {
     if (!this.agentStatus.isConnected) return null;
     try {
       const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/games/discover`, { headers: this.getAuthHeaders() });
       if (!res.ok) return null;
       const data = await res.json();
-      return Array.isArray(data.games) ? data.games : [];
+      const rawGames = Array.isArray(data?.games) ? data.games : Array.isArray(data?.Games) ? data.Games : [];
+      return rawGames.map((item: any) => ({
+        title: String(item?.title ?? item?.Title ?? '').trim(),
+        launcher: String(item?.launcher ?? item?.Launcher ?? 'Manual').trim(),
+        installLocation: String(item?.installLocation ?? item?.InstallLocation ?? '').trim(),
+        appId: String(item?.appId ?? item?.AppId ?? '').trim(),
+        executablePath: item?.executablePath ?? item?.ExecutablePath ?? null,
+        isInstalled: Boolean(item?.isInstalled ?? item?.IsInstalled ?? true),
+        coverImageUrl: item?.coverImageUrl ?? item?.CoverImageUrl ?? null,
+      })).filter((g: any) => g.title.length > 0 && g.installLocation.length > 0);
     } catch (err) {
       console.warn("Failed to discover installed games:", err);
       return null;
@@ -513,7 +537,14 @@ class NativeBridgeService {
       const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/presentmon/processes`, { headers: this.getAuthHeaders() });
       if (!res.ok) return null;
       const data = await res.json();
-      return Array.isArray(data.processes) ? data.processes : [];
+      const rawProcesses = Array.isArray(data?.processes) ? data.processes : Array.isArray(data?.Processes) ? data.Processes : [];
+      return rawProcesses
+        .map((p: any) => ({
+          processId: Number(p?.processId ?? p?.ProcessId ?? 0),
+          processName: String(p?.processName ?? p?.ProcessName ?? '').trim(),
+          mainWindowTitle: String(p?.mainWindowTitle ?? p?.MainWindowTitle ?? '').trim(),
+        }))
+        .filter((p: { processId: number; processName: string }) => p.processId > 4 && p.processName.length > 0);
     } catch (err) {
       console.warn('Failed to list running processes from native agent:', err);
       return null;
@@ -733,23 +764,76 @@ class NativeBridgeService {
       if (res.ok) {
         const data = await res.json();
         const rawDrivers = Array.isArray(data.drivers) ? data.drivers : [];
-        const drivers: DriverInfo[] = rawDrivers.map((driver: any) => ({
-          device: String(driver.device ?? driver.Device ?? 'Dispositivo sem nome'),
-          category: String(driver.category ?? driver.Category ?? 'Outros') as DriverInfo['category'],
-          installedVersion: String(driver.installedVersion ?? driver.InstalledVersion ?? 'N/D'),
-          releaseDate: String(driver.releaseDate ?? driver.ReleaseDate ?? 'N/D'),
-          vendor: String(driver.vendor ?? driver.Vendor ?? 'Fabricante não informado'),
-          // WMI inventory verifies that Windows reports the driver; it does not compare the latest release.
-          status: 'Inventariado via WMI',
-          signatureStatus: String(driver.status ?? driver.Status ?? 'Assinatura não informada'),
-          officialUrl: String(driver.officialUrl ?? driver.OfficialUrl ?? 'https://support.microsoft.com/windows'),
-        }));
+        const drivers: DriverInfo[] = rawDrivers.map((driver: any) => {
+          const rawSig = String(driver.status ?? driver.Status ?? 'Assinatura não informada');
+          const isSigned = /assinado|signed|verificado|ok/i.test(rawSig) && !/não assinado|unsigned/i.test(rawSig);
+          return {
+            device: String(driver.device ?? driver.Device ?? 'Dispositivo sem nome'),
+            category: String(driver.category ?? driver.Category ?? 'Outros') as DriverInfo['category'],
+            installedVersion: String(driver.installedVersion ?? driver.InstalledVersion ?? 'N/D'),
+            releaseDate: String(driver.releaseDate ?? driver.ReleaseDate ?? 'N/D'),
+            vendor: String(driver.vendor ?? driver.Vendor ?? 'Fabricante não informado'),
+            status: isSigned ? 'Verificado via WMI' : 'Inventariado via WMI',
+            signatureStatus: rawSig,
+            officialUrl: String(driver.officialUrl ?? driver.OfficialUrl ?? 'https://support.microsoft.com/windows'),
+            deviceInstanceId: String(driver.deviceInstanceId ?? driver.DeviceInstanceId ?? ''),
+          };
+        });
         return { drivers, scanError: data.scanError ?? data.ScanError ?? undefined };
       }
     } catch {
       // unavailable
     }
     return null;
+  }
+
+  public async checkOfficialDriverUpdates(): Promise<{
+    available: boolean;
+    source: string;
+    checkedAtUtc: string;
+    errorMessage?: string | null;
+    updates: Array<{
+      title: string;
+      driverClass: string;
+      driverModel: string;
+      driverManufacturer: string;
+      driverVersion: string;
+      driverReleaseDate: string;
+      isMandatory: boolean;
+      supportUrl: string;
+    }>;
+  } | null> {
+    if (!this.agentStatus.isConnected) return null;
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/drivers/check-updates`, {
+        headers: this.getAuthHeaders(),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const rawList = Array.isArray(data?.availableUpdates)
+        ? data.availableUpdates
+        : Array.isArray(data?.AvailableUpdates)
+          ? data.AvailableUpdates
+          : [];
+      return {
+        available: Boolean(data?.available ?? data?.Available),
+        source: String(data?.source ?? data?.Source ?? 'Windows Update (WHQL Oficial)'),
+        checkedAtUtc: String(data?.checkedAtUtc ?? data?.CheckedAtUtc ?? new Date().toISOString()),
+        errorMessage: data?.errorMessage ?? data?.ErrorMessage ?? null,
+        updates: rawList.map((u: any) => ({
+          title: String(u?.title ?? u?.Title ?? ''),
+          driverClass: String(u?.driverClass ?? u?.DriverClass ?? 'Outros'),
+          driverModel: String(u?.driverModel ?? u?.DriverModel ?? ''),
+          driverManufacturer: String(u?.driverManufacturer ?? u?.DriverManufacturer ?? ''),
+          driverVersion: String(u?.driverVersion ?? u?.DriverVersion ?? 'Nova versão'),
+          driverReleaseDate: String(u?.driverReleaseDate ?? u?.DriverReleaseDate ?? 'N/D'),
+          isMandatory: Boolean(u?.isMandatory ?? u?.IsMandatory),
+          supportUrl: String(u?.supportUrl ?? u?.SupportUrl ?? 'https://support.microsoft.com/windows'),
+        })),
+      };
+    } catch {
+      return null;
+    }
   }
 
   public async createRegistrySnapshot(): Promise<{
@@ -876,6 +960,12 @@ class NativeBridgeService {
     nativeRefreshRateHz: number | null;
     monitorName?: string;
     resolution?: string;
+    width?: number;
+    height?: number;
+    bitsPerPel?: number;
+    manufacturer?: string;
+    adapterName?: string;
+    monitors?: DisplayMonitorEntry[];
   }> {
     if (!this.agentStatus.isConnected) {
       return {
@@ -890,11 +980,34 @@ class NativeBridgeService {
       });
       if (res.ok) {
         const data = await res.json();
+        const rawMonitors = Array.isArray(data?.monitors) ? data.monitors : Array.isArray(data?.Monitors) ? data.Monitors : [];
+        const monitors: DisplayMonitorEntry[] = rawMonitors.map((m: any) => {
+          const w = Number(m?.width ?? m?.Width ?? 0);
+          const h = Number(m?.height ?? m?.Height ?? 0);
+          return {
+            deviceName: String(m?.deviceName ?? m?.DeviceName ?? ''),
+            monitorModel: String(m?.monitorModel ?? m?.MonitorModel ?? 'Monitor'),
+            adapterName: String(m?.adapterName ?? m?.AdapterName ?? ''),
+            manufacturer: String(m?.manufacturer ?? m?.Manufacturer ?? ''),
+            width: w,
+            height: h,
+            refreshRateHz: Number(m?.refreshRateHz ?? m?.RefreshRateHz ?? 0),
+            bitsPerPel: Number(m?.bitsPerPel ?? m?.BitsPerPel ?? 32),
+            isPrimary: Boolean(m?.isPrimary ?? m?.IsPrimary),
+            resolution: String(m?.resolution ?? m?.Resolution ?? (w > 0 && h > 0 ? `${w}x${h}` : '')),
+          };
+        });
         return {
-          available: !!data.available,
-          nativeRefreshRateHz: data.nativeRefreshRateHz || null,
-          monitorName: data.monitorName,
-          resolution: data.resolution,
+          available: Boolean(data?.available ?? data?.Available),
+          nativeRefreshRateHz: Number(data?.nativeRefreshRateHz ?? data?.NativeRefreshRateHz ?? 0) || null,
+          monitorName: data?.monitorName ?? data?.MonitorName ?? undefined,
+          resolution: data?.resolution ?? data?.Resolution ?? undefined,
+          width: Number(data?.width ?? data?.Width ?? 0) || undefined,
+          height: Number(data?.height ?? data?.Height ?? 0) || undefined,
+          bitsPerPel: Number(data?.bitsPerPel ?? data?.BitsPerPel ?? 0) || undefined,
+          manufacturer: data?.manufacturer ?? data?.Manufacturer ?? undefined,
+          adapterName: data?.adapterName ?? data?.AdapterName ?? undefined,
+          monitors,
         };
       }
     } catch {
@@ -905,6 +1018,87 @@ class NativeBridgeService {
       available: false,
       nativeRefreshRateHz: null,
     };
+  }
+
+  public async fetchConnectedPeripherals(): Promise<PeripheralInventory | null> {
+    if (!this.agentStatus.isConnected) return null;
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/peripherals/devices`, {
+        headers: this.getAuthHeaders(),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const mapDevices = (raw: any): PeripheralDeviceEntry[] =>
+        (Array.isArray(raw) ? raw : []).map((d: any) => ({
+          name: String(d?.name ?? d?.Name ?? 'Dispositivo'),
+          manufacturer: String(d?.manufacturer ?? d?.Manufacturer ?? 'Não informado'),
+          connectionType: String(d?.connectionType ?? d?.ConnectionType ?? 'USB / Integrado'),
+          status: String(d?.status ?? d?.Status ?? 'OK'),
+        }));
+      const rawMonitors = data?.monitors ?? data?.Monitors ?? [];
+      const monitors: DisplayMonitorEntry[] = (Array.isArray(rawMonitors) ? rawMonitors : []).map((m: any) => {
+        const w = Number(m?.width ?? m?.Width ?? 0);
+        const h = Number(m?.height ?? m?.Height ?? 0);
+        return {
+          deviceName: String(m?.deviceName ?? m?.DeviceName ?? ''),
+          monitorModel: String(m?.monitorModel ?? m?.MonitorModel ?? 'Monitor'),
+          adapterName: String(m?.adapterName ?? m?.AdapterName ?? ''),
+          manufacturer: String(m?.manufacturer ?? m?.Manufacturer ?? ''),
+          width: w,
+          height: h,
+          refreshRateHz: Number(m?.refreshRateHz ?? m?.RefreshRateHz ?? 0),
+          bitsPerPel: Number(m?.bitsPerPel ?? m?.BitsPerPel ?? 32),
+          isPrimary: Boolean(m?.isPrimary ?? m?.IsPrimary),
+          resolution: String(m?.resolution ?? m?.Resolution ?? (w > 0 && h > 0 ? `${w}x${h}` : '')),
+        };
+      });
+      return {
+        available: Boolean(data?.available ?? data?.Available ?? true),
+        keyboards: mapDevices(data?.keyboards ?? data?.Keyboards),
+        mice: mapDevices(data?.mice ?? data?.Mice),
+        monitors,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public async askLocalAssistant(payload: {
+    userQuestion: string;
+    hardwareData?: unknown;
+    diagnosticLogs?: unknown;
+    userProfile?: unknown;
+  }): Promise<{ success: boolean; isOffline: boolean; mode?: string; response: string; error?: string } | null> {
+    if (!this.agentStatus.isConnected) return null;
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/ai/diagnose`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        return {
+          success: true,
+          isOffline: Boolean(data.isOffline),
+          mode: data.mode || 'local_agent',
+          response: String(data.response || ''),
+        };
+      }
+      return {
+        success: false,
+        isOffline: true,
+        response: '',
+        error: data?.error || data?.message || `HTTP ${res.status}`,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        isOffline: true,
+        response: '',
+        error: err?.message || 'Falha ao consultar o assistente local.',
+      };
+    }
   }
 
   public async runSystemDoctorAudit(): Promise<{

@@ -78,6 +78,13 @@ export default function App() {
 }
 
 const MANUAL_GAMES_STORAGE_KEY = 'pc_control_manual_games_v1';
+const BASELINE_PROFILE_STORAGE_KEY = 'pc_control_baseline_profile_v1';
+
+export interface BaselineProfileSnapshot {
+  capturedAt: string;
+  appliedTweakIds: string[];
+  totalInspected: number;
+}
 
 function normalizeLauncherPlatform(launcher: string): GameProfile['platform'] {
   const allowed: GameProfile['platform'][] = [
@@ -149,10 +156,39 @@ function PCControlMainApp() {
 
   const [notification, setNotification] = useState<NotificationState | null>(null);
   const [isBoostModalOpen, setIsBoostModalOpen] = useState<boolean>(false);
+  const [pendingBoostLevel, setPendingBoostLevel] = useState<OptimizationLevel>('balanced');
   const [gameProfileToEdit, setGameProfileToEdit] = useState<GameProfile | null>(null);
   const [isRefreshingTweakStates, setIsRefreshingTweakStates] = useState(false);
   const [tweakInspectionSummary, setTweakInspectionSummary] = useState('Aguardando consulta autenticada do Registro.');
   const tweakInspectionInFlight = useRef(false);
+  const [baselineProfile, setBaselineProfile] = useState<BaselineProfileSnapshot | null>(() => {
+    try {
+      const saved = localStorage.getItem(BASELINE_PROFILE_STORAGE_KEY);
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (parsed && Array.isArray(parsed.appliedTweakIds) && typeof parsed.capturedAt === 'string') {
+        return parsed as BaselineProfileSnapshot;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (baselineProfile) {
+        localStorage.setItem(BASELINE_PROFILE_STORAGE_KEY, JSON.stringify(baselineProfile));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [baselineProfile]);
+
+  const openBoostModalForLevel = (level: OptimizationLevel = 'balanced') => {
+    setPendingBoostLevel(level);
+    setIsBoostModalOpen(true);
+  };
 
   const handleRefreshTweakStates = async () => {
     if (tweakInspectionInFlight.current) return;
@@ -213,7 +249,23 @@ function PCControlMainApp() {
         };
       }));
 
-      const active = result.inspections.filter((item) => item.state === 'Ativo').length;
+      const activeIds = result.inspections
+        .filter((item) => item.state === 'Ativo')
+        .map((item) => item.tweakId);
+      setBaselineProfile((existing) =>
+        existing ?? {
+          capturedAt: new Date().toLocaleString('pt-BR', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          appliedTweakIds: activeIds,
+          totalInspected: result.inspections.length,
+        }
+      );
+
+      const active = activeIds.length;
       const inactive = result.inspections.filter((item) => item.state === 'Inativo').length;
       const custom = result.inspections.filter((item) => item.state === 'Personalizado').length;
       const blocked = result.inspections.filter((item) =>
@@ -277,7 +329,39 @@ function PCControlMainApp() {
       try {
         const real = await nativeBridge.fetchRealTelemetry();
         if (real) {
-          setTelemetry(real);
+          // Compute an honest health score exclusively from measured real sensors
+          let score = 100;
+          let measuredSignals = 0;
+          if (real.ram.totalGB > 0) {
+            measuredSignals++;
+            if (real.ram.percentage >= 90) score -= 20;
+            else if (real.ram.percentage >= 80) score -= 10;
+          }
+          if (real.cpu.load > 0 || real.cpu.cores > 0) {
+            measuredSignals++;
+            if (real.cpu.load >= 90) score -= 12;
+          }
+          if (real.cpu.temperatureAvailable && real.cpu.temperature > 0) {
+            measuredSignals++;
+            if (real.cpu.temperature >= 90) score -= 22;
+            else if (real.cpu.temperature >= 80) score -= 10;
+          }
+          if (real.gpu.temperatureAvailable && real.gpu.temperature > 0) {
+            measuredSignals++;
+            if (real.gpu.temperature >= 88) score -= 18;
+            else if (real.gpu.temperature >= 80) score -= 8;
+          }
+          const sysDisk = real.disks.find((d) => d.isSystemDisk && d.capacityGB > 0) ?? real.disks.find((d) => d.capacityGB > 0);
+          if (sysDisk && sysDisk.capacityGB > 0) {
+            measuredSignals++;
+            const freePct = (sysDisk.freeSpaceGB / sysDisk.capacityGB) * 100;
+            if (freePct < 8) score -= 15;
+            else if (freePct < 15) score -= 7;
+          }
+          setTelemetry({
+            ...real,
+            overallScore: measuredSignals > 0 ? Math.max(20, Math.min(100, Math.round(score))) : 0,
+          });
         }
       } catch (error) {
         // A temporary sensor/agent failure must not create an unhandled rejection
@@ -862,9 +946,96 @@ function PCControlMainApp() {
     return { success: true };
   };
 
+  const handleCaptureBaselineProfile = () => {
+    const activeIds = tweaks.filter((tw) => tw.isApplied).map((tw) => tw.id);
+    const snapshot: BaselineProfileSnapshot = {
+      capturedAt: new Date().toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      appliedTweakIds: activeIds,
+      totalInspected: tweaks.length,
+    };
+    setBaselineProfile(snapshot);
+    setNotification({
+      type: 'success',
+      title: 'Perfil Atual salvo',
+      message: `Configuração atual registrada (${activeIds.length} ajuste(s) ativo(s)). Você pode voltar a este estado a qualquer momento.`,
+    });
+  };
+
+  const handleRestoreBaselineProfile = async () => {
+    if (!agentStatus.isConnected) {
+      setNotification({
+        type: 'error',
+        title: t.common.agentDisconnectedAlert,
+        message: t.common.agentDisconnectedDesc,
+      });
+      return;
+    }
+
+    const originalSet = new Set((baselineProfile?.appliedTweakIds ?? []).map((id) => id.toLowerCase()));
+    let restoredCount = 0;
+    let reappliedCount = 0;
+    let failedCount = 0;
+
+    for (const item of tweaks) {
+      const shouldBeActive = originalSet.has(item.id.toLowerCase());
+      if (item.isApplied && !shouldBeActive) {
+        if (item.canRestore !== true) {
+          failedCount++;
+          continue;
+        }
+        const existingRecord = restoreItems.find(
+          (r) => r.tweakId === item.id || r.actionName === item.name
+        );
+        const res = await nativeBridge.restoreRegistryTweak(item.id, existingRecord?.operationId);
+        if (res.success && res.verified) {
+          restoredCount++;
+          setRestoreItems((prev) => prev.filter((r) => r.tweakId !== item.id && r.actionName !== item.name));
+        } else {
+          failedCount++;
+        }
+      } else if (!item.isApplied && shouldBeActive && item.canApply === true) {
+        const res = await nativeBridge.applyRegistryTweak(
+          item.id,
+          item.registryKey || '',
+          item.valueName || 'TargetDword',
+          item.targetRawValue ?? 1,
+          item.valueKind || 'DWord'
+        );
+        if (res.success) reappliedCount++;
+        else failedCount++;
+      }
+    }
+
+    await handleRefreshTweakStates();
+
+    if (restoredCount === 0 && reappliedCount === 0 && failedCount === 0) {
+      setNotification({
+        type: 'success',
+        message: 'O Windows já está exatamente igual ao seu Perfil Atual salvo.',
+      });
+    } else if (failedCount > 0) {
+      setNotification({
+        type: 'warning',
+        title: 'Restauração parcial do Perfil Atual',
+        message: `${restoredCount + reappliedCount} ajuste(s) voltaram ao estado original; ${failedCount} não puderam ser revertidos automaticamente.`,
+      });
+    } else {
+      setNotification({
+        type: 'success',
+        title: 'Perfil Atual restaurado',
+        message: `${restoredCount + reappliedCount} ajuste(s) retornaram ao estado original salvo antes das otimizações.`,
+      });
+    }
+  };
+
   const handleConfirmBoost = () => {
     setIsBoostModalOpen(false);
-    handleApplyAllLevel('balanced');
+    void handleApplyAllLevel(pendingBoostLevel);
   };
 
   const handleSaveGameProfile = (updated: GameProfile) => {
@@ -886,7 +1057,14 @@ function PCControlMainApp() {
   };
 
   const appliedTweaksCount = tweaks.filter((tweak) => tweak.isApplied).length;
-  const pendingTweaks = tweaks.filter((tweak) => !tweak.isApplied && tweak.canApply === true);
+  const pendingTweaks = tweaks.filter((tweak) => {
+    if (tweak.isApplied || tweak.canApply !== true) return false;
+    if (pendingBoostLevel === 'advanced') return true;
+    if (pendingBoostLevel === 'balanced') {
+      return tweak.level === 'conservative' || tweak.level === 'balanced';
+    }
+    return tweak.level === 'conservative';
+  });
 
   return (
     <UserProfileProvider>
@@ -894,7 +1072,7 @@ function PCControlMainApp() {
         <Header
           currentTab={currentTab}
           onNavigate={setCurrentTab}
-          onOpenBoostModal={() => setIsBoostModalOpen(true)}
+          onOpenBoostModal={() => openBoostModalForLevel('balanced')}
           isSimulatedMode={!agentStatus.isConnected}
           onDownloadSolution={handleDownloadSolution}
           overallScore={telemetry.overallScore}
@@ -964,7 +1142,9 @@ function PCControlMainApp() {
               <DashboardView
                 telemetry={telemetry}
                 onNavigate={setCurrentTab}
-                onOpenBoostModal={() => setIsBoostModalOpen(true)}
+                onOpenBoostModal={() => openBoostModalForLevel('balanced')}
+                isAgentConnected={agentStatus.isConnected}
+                isElevated={agentStatus.isElevated}
               />
             )}
 
@@ -974,7 +1154,10 @@ function PCControlMainApp() {
                 onToggleTweak={handleToggleTweak}
                 onApplyAllLevel={handleApplyAllLevel}
                 onRestoreAll={handleRestoreAll}
-                onOpenBoostModal={() => setIsBoostModalOpen(true)}
+                onOpenBoostModal={openBoostModalForLevel}
+                baselineProfile={baselineProfile}
+                onCaptureBaseline={handleCaptureBaselineProfile}
+                onRestoreBaseline={() => void handleRestoreBaselineProfile()}
               />
             )}
 
@@ -998,7 +1181,7 @@ function PCControlMainApp() {
             )}
 
             {currentTab === 'performance-lab' && (
-              <PerformanceLabView telemetry={telemetry} />
+              <PerformanceLabView telemetry={telemetry} games={allGames} />
             )}
 
             {currentTab === 'benchmarks' && (
@@ -1009,7 +1192,7 @@ function PCControlMainApp() {
               <DiagnosticsView
                 telemetry={telemetry}
                 onNavigate={setCurrentTab}
-                onOpenBoostModal={() => setIsBoostModalOpen(true)}
+                onOpenBoostModal={() => openBoostModalForLevel('balanced')}
                 onApplyDiagnosticFix={handleApplyDiagnosticFix}
               />
             )}
@@ -1077,7 +1260,8 @@ function PCControlMainApp() {
           isOpen={isBoostModalOpen}
           onClose={() => setIsBoostModalOpen(false)}
           onConfirm={handleConfirmBoost}
-          pendingTweaks={pendingTweaks.slice(0, 8)}
+          pendingTweaks={pendingTweaks}
+          profileLevel={pendingBoostLevel}
         />
 
         <GameProfileModal

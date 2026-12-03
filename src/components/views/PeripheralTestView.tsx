@@ -1,17 +1,57 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Keyboard as KeyboardIcon,
   Mouse,
   Monitor,
   RotateCcw,
-  Info,
+  RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { nativeBridge } from '../../services/nativeBridge';
+import { DisplayMonitorEntry, PeripheralInventory } from '../../types';
 
 export const PeripheralTestView: React.FC = () => {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'keyboard' | 'mouse' | 'monitor'>('keyboard');
+
+  // DETECTED HARDWARE INVENTORY
+  const [peripherals, setPeripherals] = useState<PeripheralInventory | null>(null);
+  const [displayInfo, setDisplayInfo] = useState<{
+    available: boolean;
+    nativeRefreshRateHz: number | null;
+    monitorName?: string;
+    resolution?: string;
+    width?: number;
+    height?: number;
+    bitsPerPel?: number;
+    manufacturer?: string;
+    adapterName?: string;
+    monitors?: DisplayMonitorEntry[];
+  }>({ available: false, nativeRefreshRateHz: null });
+  const [isRefreshingDevices, setIsRefreshingDevices] = useState(false);
+
+  const loadDetectedHardware = useCallback(async () => {
+    setIsRefreshingDevices(true);
+    try {
+      const [info, inv] = await Promise.all([
+        nativeBridge.fetchDisplayInfo(),
+        nativeBridge.fetchConnectedPeripherals(),
+      ]);
+      setDisplayInfo(info);
+      setPeripherals(inv);
+    } finally {
+      setIsRefreshingDevices(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDetectedHardware();
+    const unsub = nativeBridge.subscribe((status) => {
+      if (status.isConnected) void loadDetectedHardware();
+    });
+    return unsub;
+  }, [loadDetectedHardware]);
 
   // KEYBOARD STATE
   const [pressedKeys, setPressedKeys] = useState<Set<string>>(new Set());
@@ -82,25 +122,10 @@ export const PeripheralTestView: React.FC = () => {
     if (e.button === 2) setMouseButtons((b) => ({ ...b, right: false }));
   };
 
-  // MONITOR REFRESH RATE STATE
-  const [hardwareRefreshRate, setHardwareRefreshRate] = useState<number | null>(null);
+  // MONITOR STATE
   const [browserRafFps, setBrowserRafFps] = useState<number>(60);
   const [fullscreenColor, setFullscreenColor] = useState<string | null>(null);
 
-  // Query real display refresh rate from native agent when available
-  useEffect(() => {
-    const checkDisplay = async () => {
-      const info = await nativeBridge.fetchDisplayInfo();
-      if (info.available && info.nativeRefreshRateHz) {
-        setHardwareRefreshRate(info.nativeRefreshRateHz);
-      } else {
-        setHardwareRefreshRate(null);
-      }
-    };
-    checkDisplay();
-  }, []);
-
-  // Browser rAF Estimator (explicitly documented as browser rendering rate, NOT physical monitor hardware frequency)
   useEffect(() => {
     let frameTimes: number[] = [];
     let lastTime = performance.now();
@@ -134,6 +159,34 @@ export const PeripheralTestView: React.FC = () => {
     ['ControlLeft', 'MetaLeft', 'AltLeft', 'Space', 'AltRight', 'MetaRight', 'ControlRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight'],
   ];
 
+  // Physical vs CSS screen resolution calculation
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const detectedMonitors = (displayInfo.monitors && displayInfo.monitors.length > 0)
+    ? displayInfo.monitors
+    : (peripherals?.monitors || []);
+  const primaryMonitor = detectedMonitors.find((m) => m.isPrimary) || detectedMonitors[0];
+
+  const realWidth = displayInfo.width || primaryMonitor?.width || Math.round(window.screen.width * dpr);
+  const realHeight = displayInfo.height || primaryMonitor?.height || Math.round(window.screen.height * dpr);
+  const realResolutionLabel =
+    displayInfo.width && displayInfo.height
+      ? `${displayInfo.width} x ${displayInfo.height}`
+      : primaryMonitor && primaryMonitor.width > 0 && primaryMonitor.height > 0
+      ? `${primaryMonitor.width} x ${primaryMonitor.height}`
+      : displayInfo.resolution
+      ? displayInfo.resolution.replace('x', ' x ')
+      : `${realWidth} x ${realHeight}`;
+
+  const resolutionSourceNote =
+    displayInfo.available || (primaryMonitor && primaryMonitor.width > 0)
+      ? 'Resolução nativa Win32'
+      : dpr !== 1
+      ? `Estimada (${window.screen.width}x${window.screen.height} CSS × ${Math.round(dpr * 100)}%)`
+      : 'Reportada pelo navegador';
+
+  const realRefreshRate = displayInfo.nativeRefreshRateHz || primaryMonitor?.refreshRateHz || null;
+  const realColorBits = displayInfo.bitsPerPel || primaryMonitor?.bitsPerPel || window.screen.colorDepth;
+
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Top Banner */}
@@ -144,157 +197,244 @@ export const PeripheralTestView: React.FC = () => {
           </div>
           <h1 className="text-xl font-black text-white mt-0.5">{t.peripherals.title}</h1>
           <p className="text-xs text-slate-400 mt-1 max-w-xl leading-relaxed">
-            {t.peripherals.description}
+            Identifique teclado, mouse e monitor conectados no Windows e teste teclas, cliques e pixels.
           </p>
         </div>
 
-        {/* Tab switchers */}
-        <div className="flex items-center gap-1.5 p-1 bg-[#0a0c13] rounded-lg border border-slate-800 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setActiveTab('keyboard')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
-              activeTab === 'keyboard' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
+            type="button"
+            onClick={() => void loadDetectedHardware()}
+            disabled={isRefreshingDevices}
+            className="px-3 py-1.5 rounded-lg bg-[#151926] hover:bg-[#1e2438] border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <KeyboardIcon className="w-3.5 h-3.5" /> {t.peripherals.tabKeyboard}
+            <RefreshCw className={`w-3.5 h-3.5 text-purple-400 ${isRefreshingDevices ? 'animate-spin' : ''}`} />
+            <span>Atualizar dispositivos</span>
           </button>
-          <button
-            onClick={() => setActiveTab('mouse')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
-              activeTab === 'mouse' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Mouse className="w-3.5 h-3.5" /> {t.peripherals.tabMouse}
-          </button>
-          <button
-            onClick={() => setActiveTab('monitor')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
-              activeTab === 'monitor' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Monitor className="w-3.5 h-3.5" /> {t.peripherals.tabMonitor}
-          </button>
+
+          <div className="flex items-center gap-1 p-1 bg-[#0a0c13] rounded-lg border border-slate-800 text-xs">
+            <button
+              onClick={() => setActiveTab('keyboard')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+                activeTab === 'keyboard' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <KeyboardIcon className="w-3.5 h-3.5" /> {t.peripherals.tabKeyboard}
+            </button>
+            <button
+              onClick={() => setActiveTab('mouse')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+                activeTab === 'mouse' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Mouse className="w-3.5 h-3.5" /> {t.peripherals.tabMouse}
+            </button>
+            <button
+              onClick={() => setActiveTab('monitor')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+                activeTab === 'monitor' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" /> {t.peripherals.tabMonitor}
+            </button>
+          </div>
         </div>
       </div>
 
       {/* 1. KEYBOARD TAB */}
       {activeTab === 'keyboard' && (
-        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4" tabIndex={0} onKeyDown={handleKeyboardKeyDown}>
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
-            <div>
-              <span className="font-bold text-white uppercase tracking-wider">
-                {t.peripherals.keyboardTitle}
+        <div className="space-y-4">
+          {/* Detected Keyboard Hardware Card */}
+          <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                <KeyboardIcon className="w-4 h-4 text-purple-400" />
+                Teclado(s) detectado(s) no Windows
               </span>
-              <p className="text-[11px] text-slate-400 mt-0.5">Clique nesta área e pressione as teclas para vê-las acender. O teste não captura teclas fora deste painel.</p>
+              <span className="text-[11px] font-mono text-slate-500">
+                {peripherals?.keyboards?.length ? `${peripherals.keyboards.length} dispositivo(s)` : 'WMI / HID'}
+              </span>
             </div>
-            <button
-              onClick={resetKeyboard}
-              className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold cursor-pointer flex items-center gap-1.5 text-xs"
-            >
-              <RotateCcw className="w-3.5 h-3.5" /> {t.peripherals.resetKeyboard}
-            </button>
-          </div>
 
-          <div className="space-y-2 p-3 bg-[#0a0c13] rounded-xl border border-slate-900 overflow-x-auto outline-none focus:border-purple-500/60">
-            {keyboardRows.map((row, rIdx) => (
-              <div key={rIdx} className="flex gap-1.5 justify-center min-w-[700px]">
-                {row.map((code) => {
-                  const isTested = pressedKeys.has(code);
-                  const cleanLabel = code
-                    .replace('Key', '')
-                    .replace('Digit', '')
-                    .replace('Arrow', '↑')
-                    .replace('Left', ' L')
-                    .replace('Right', ' R');
-
-                  return (
-                    <div
-                      key={code}
-                      className={`h-9 px-2.5 rounded flex items-center justify-center font-mono text-[11px] font-bold transition-all select-none ${
-                        isTested
-                          ? 'bg-purple-600 text-white shadow-md shadow-purple-600/50 border border-purple-400'
-                          : 'bg-[#151824] text-slate-400 border border-slate-800'
-                      } ${code === 'Space' ? 'w-48' : code === 'Backspace' || code === 'Enter' || code === 'ShiftLeft' ? 'w-20' : 'min-w-9'}`}
-                    >
-                      {cleanLabel}
+            {peripherals && peripherals.keyboards.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {peripherals.keyboards.map((kb, idx) => (
+                  <div key={idx} className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate" title={kb.name}>{kb.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {kb.manufacturer} · {kb.connectionType}
+                      </div>
                     </div>
-                  );
-                })}
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  </div>
+                ))}
               </div>
-            ))}
+            ) : (
+              <p className="text-xs text-slate-500">
+                {nativeBridge.getStatus().isConnected
+                  ? 'Nenhum teclado identificado pelo WMI nesta consulta. Clique em Atualizar dispositivos.'
+                  : 'Conecte o Agente Windows Local para identificar o modelo do teclado.'}
+              </p>
+            )}
           </div>
 
-          <div className="flex justify-between items-center text-xs font-mono text-slate-400 pt-1">
-            <span>{t.peripherals.keysTested} {pressedKeys.size} / ~104</span>
-            <span>{t.peripherals.lastKeyPressed} {historyKeys[0] || t.common.none}</span>
+          <div
+            className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4"
+            tabIndex={0}
+            onKeyDown={handleKeyboardKeyDown}
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
+              <div>
+                <span className="font-bold text-white uppercase tracking-wider">
+                  {t.peripherals.keyboardTitle}
+                </span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Clique nesta área e pressione as teclas para vê-las acender.
+                </p>
+              </div>
+              <button
+                onClick={resetKeyboard}
+                className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold cursor-pointer flex items-center gap-1.5 text-xs"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> {t.peripherals.resetKeyboard}
+              </button>
+            </div>
+
+            <div className="space-y-2 p-3 bg-[#0a0c13] rounded-xl border border-slate-900 overflow-x-auto outline-none focus:border-purple-500/60">
+              {keyboardRows.map((row, rIdx) => (
+                <div key={rIdx} className="flex gap-1.5 justify-center min-w-[700px]">
+                  {row.map((code) => {
+                    const isTested = pressedKeys.has(code);
+                    const cleanLabel = code
+                      .replace('Key', '')
+                      .replace('Digit', '')
+                      .replace('Arrow', '↑')
+                      .replace('Left', ' L')
+                      .replace('Right', ' R');
+
+                    return (
+                      <div
+                        key={code}
+                        className={`h-9 px-2.5 rounded flex items-center justify-center font-mono text-[11px] font-bold transition-all select-none ${
+                          isTested
+                            ? 'bg-purple-600 text-white shadow-md shadow-purple-600/50 border border-purple-400'
+                            : 'bg-[#151824] text-slate-400 border border-slate-800'
+                        } ${code === 'Space' ? 'w-48' : code === 'Backspace' || code === 'Enter' || code === 'ShiftLeft' ? 'w-20' : 'min-w-9'}`}
+                      >
+                        {cleanLabel}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-between items-center text-xs font-mono text-slate-400 pt-1">
+              <span>{t.peripherals.keysTested} {pressedKeys.size} / ~104</span>
+              <span>{t.peripherals.lastKeyPressed} {historyKeys[0] || t.common.none}</span>
+            </div>
           </div>
         </div>
       )}
 
       {/* 2. MOUSE TAB */}
       {activeTab === 'mouse' && (
-        <div
-          onMouseMove={handleMouseMove}
-          onMouseDown={handleMouseDown}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={() => setMouseButtons({ left: false, right: false, middle: false })}
-          onWheel={() => setMouseWheelCount((count) => count + 1)}
-          onContextMenu={(e) => e.preventDefault()}
-          className="p-6 rounded-xl bg-[#0f121b] border border-slate-800 space-y-5 select-none"
-        >
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
-            <span className="font-bold text-white uppercase tracking-wider">
-              {t.peripherals.mouseAreaTitle}
-            </span>
-            <span className="text-slate-400 font-mono">{t.peripherals.mouseClicks} {mouseClicksCount}</span>
-          </div>
-
-          <div className="min-h-[150px] rounded-xl border border-dashed border-purple-500/50 bg-gradient-to-br from-[#151329] to-[#0a0c13] flex flex-col items-center justify-center gap-2 text-center px-4">
-            <Mouse className="w-8 h-8 text-purple-300" />
-            <strong className="text-sm text-white">Área de teste do mouse</strong>
-            <span className="text-xs text-slate-400">Mova o cursor, clique com os três botões e use a roda do mouse aqui</span>
-            <span className="text-[11px] font-mono text-purple-300">{mouseMoveCount} movimentos · {mouseWheelCount} giros da roda</span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-center">
-            {/* Polling rate */}
-            <div className="p-5 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2">
-              <span className="text-xs text-slate-500 uppercase font-bold">{t.peripherals.pollingRateTitle}</span>
-              <div className="text-3xl font-black font-mono text-purple-400">
-                {mousePollingRate > 0 ? `~${mousePollingRate} Hz` : 'Aguardando'}
-              </div>
-              <span className="text-[11px] text-slate-400 block">
-                {mousePollingRate > 0 ? 'Estimativa da frequência dos eventos recebidos pelo navegador; não é a taxa USB real.' : 'Mova o mouse na área de teste.'}
+        <div className="space-y-4">
+          {/* Detected Mouse Hardware Card */}
+          <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                <Mouse className="w-4 h-4 text-purple-400" />
+                Mouse(s) / Touchpad detectado(s) no Windows
+              </span>
+              <span className="text-[11px] font-mono text-slate-500">
+                {peripherals?.mice?.length ? `${peripherals.mice.length} dispositivo(s)` : 'WMI / HID'}
               </span>
             </div>
 
-            {/* Buttons */}
-            <div className="p-5 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2">
-              <span className="text-xs text-slate-500 uppercase font-bold">{t.peripherals.mouseButtonsTitle}</span>
-              <div className="flex justify-center gap-2 pt-1">
-                <span className={`px-3 py-1 rounded text-xs font-bold ${mouseButtons.left ? 'bg-emerald-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
-                  LMB
-                </span>
-                <span className={`px-3 py-1 rounded text-xs font-bold ${mouseButtons.middle ? 'bg-emerald-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
-                  Wheel
-                </span>
-                <span className={`px-3 py-1 rounded text-xs font-bold ${mouseButtons.right ? 'bg-emerald-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
-                  RMB
-                </span>
+            {peripherals && peripherals.mice.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {peripherals.mice.map((m, idx) => (
+                  <div key={idx} className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate" title={m.name}>{m.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {m.manufacturer} · {m.connectionType}
+                      </div>
+                    </div>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  </div>
+                ))}
               </div>
-              <span className="text-[11px] text-slate-400 block">{t.peripherals.clickToTest}</span>
+            ) : (
+              <p className="text-xs text-slate-500">
+                {nativeBridge.getStatus().isConnected
+                  ? 'Nenhum mouse identificado pelo WMI nesta consulta. Clique em Atualizar dispositivos.'
+                  : 'Conecte o Agente Windows Local para identificar o modelo do mouse.'}
+              </p>
+            )}
+          </div>
+
+          <div
+            onMouseMove={handleMouseMove}
+            onMouseDown={handleMouseDown}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={() => setMouseButtons({ left: false, right: false, middle: false })}
+            onWheel={() => setMouseWheelCount((count) => count + 1)}
+            onContextMenu={(e) => e.preventDefault()}
+            className="p-6 rounded-xl bg-[#0f121b] border border-slate-800 space-y-5 select-none"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
+              <span className="font-bold text-white uppercase tracking-wider">
+                {t.peripherals.mouseAreaTitle}
+              </span>
+              <span className="text-slate-400 font-mono">{t.peripherals.mouseClicks} {mouseClicksCount}</span>
             </div>
 
-            {/* Real Press Hold Duration (Measured, no fake 1.2ms) */}
-            <div className="p-5 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2">
-              <span className="text-xs text-slate-500 uppercase font-bold">{t.peripherals.clickLatencyTitle}</span>
-              <div className="text-3xl font-black font-mono text-emerald-400">
-                {clickDurationMs !== null ? `${clickDurationMs} ms` : '—'}
+            <div className="min-h-[140px] rounded-xl border border-dashed border-purple-500/50 bg-gradient-to-br from-[#151329] to-[#0a0c13] flex flex-col items-center justify-center gap-2 text-center px-4">
+              <Mouse className="w-8 h-8 text-purple-300" />
+              <strong className="text-sm text-white">Área de teste do mouse</strong>
+              <span className="text-xs text-slate-400">Mova o cursor, clique com os três botões e gire o scroll aqui</span>
+              <span className="text-[11px] font-mono text-purple-300">{mouseMoveCount} movimentos · {mouseWheelCount} giros</span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-center">
+              <div className="p-5 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2">
+                <span className="text-xs text-slate-500 uppercase font-bold">{t.peripherals.pollingRateTitle}</span>
+                <div className="text-3xl font-black font-mono tabular-nums text-purple-400">
+                  {mousePollingRate > 0 ? `~${mousePollingRate} Hz` : '—'}
+                </div>
+                <span className="text-[11px] text-slate-400 block">
+                  {mousePollingRate > 0 ? 'Frequência de eventos recebidos pela janela' : 'Mova o mouse na área acima'}
+                </span>
               </div>
-              <span className="text-[11px] text-slate-400 block">
-                {clickDurationMs !== null
-                  ? t.peripherals.opticalSwitch
-                  : t.peripherals.clickDurationInstruction}
-              </span>
+
+              <div className="p-5 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2">
+                <span className="text-xs text-slate-500 uppercase font-bold">{t.peripherals.mouseButtonsTitle}</span>
+                <div className="flex justify-center gap-2 pt-1">
+                  <span className={`px-3 py-1 rounded text-xs font-bold ${mouseButtons.left ? 'bg-emerald-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
+                    LMB
+                  </span>
+                  <span className={`px-3 py-1 rounded text-xs font-bold ${mouseButtons.middle ? 'bg-emerald-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
+                    Wheel
+                  </span>
+                  <span className={`px-3 py-1 rounded text-xs font-bold ${mouseButtons.right ? 'bg-emerald-500 text-white' : 'bg-slate-800 text-slate-500'}`}>
+                    RMB
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-400 block">{t.peripherals.clickToTest}</span>
+              </div>
+
+              <div className="p-5 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2">
+                <span className="text-xs text-slate-500 uppercase font-bold">{t.peripherals.clickLatencyTitle}</span>
+                <div className="text-3xl font-black font-mono tabular-nums text-emerald-400">
+                  {clickDurationMs !== null ? `${clickDurationMs} ms` : '—'}
+                </div>
+                <span className="text-[11px] text-slate-400 block">
+                  {clickDurationMs !== null ? 'Tempo de pressionamento do clique' : t.peripherals.clickDurationInstruction}
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -302,69 +442,132 @@ export const PeripheralTestView: React.FC = () => {
 
       {/* 3. MONITOR TAB */}
       {activeTab === 'monitor' && (
-        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
-            <span className="font-bold text-white uppercase tracking-wider">
-              {t.peripherals.monitorTitle}
-            </span>
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400">{t.peripherals.hardwareRefreshRate}:</span>
-              {hardwareRefreshRate !== null ? (
-                <span className="text-emerald-400 font-mono font-bold">{hardwareRefreshRate} Hz</span>
-              ) : (
-                <span className="text-amber-400 font-mono font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
-                  {t.peripherals.hardwareNotDetected}
+        <div className="space-y-4">
+          {/* Detected Monitor(s) Hardware Card */}
+          <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                <Monitor className="w-4 h-4 text-purple-400" />
+                Monitor(es) / Tela detectada no Windows
+              </span>
+              <span className="text-[11px] font-mono text-slate-500">
+                {detectedMonitors.length > 0 ? `${detectedMonitors.length} tela(s) · EDID / Win32` : 'Win32 Display'}
+              </span>
+            </div>
+
+            {detectedMonitors.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {detectedMonitors.map((mon, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3.5 rounded-lg bg-[#0a0c13] border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-bold text-white flex items-center gap-2">
+                        <span className="truncate">{mon.monitorModel}</span>
+                        {mon.isPrimary && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 shrink-0">
+                            Principal
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {[mon.manufacturer, mon.adapterName].filter(Boolean).join(' · ') || mon.deviceName}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono tabular-nums shrink-0">
+                      <div className="text-white font-bold">
+                        {mon.width > 0 && mon.height > 0 ? `${mon.width} x ${mon.height}` : mon.resolution}
+                      </div>
+                      <div className="text-[11px] text-emerald-400 font-semibold">
+                        {mon.refreshRateHz > 0 ? `${mon.refreshRateHz} Hz` : '—'}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : displayInfo.monitorName ? (
+              <div className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800 text-xs">
+                <div className="font-bold text-white">{displayInfo.monitorName}</div>
+                {displayInfo.adapterName && (
+                  <div className="text-[11px] text-slate-400">{displayInfo.adapterName}</div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Conecte o Agente Windows Local para ler o modelo EDID real do monitor e a taxa de atualização nativa.
+              </p>
+            )}
+          </div>
+
+          <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
+              <span className="font-bold text-white uppercase tracking-wider">
+                {t.peripherals.monitorTitle}
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-400">Taxa nativa do painel:</span>
+                {realRefreshRate !== null ? (
+                  <span className="text-emerald-400 font-mono font-bold">{realRefreshRate} Hz</span>
+                ) : (
+                  <span className="text-amber-400 font-mono font-semibold">
+                    Aguardando agente
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+              <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800 space-y-0.5">
+                <span className="text-slate-500 block text-[10px] uppercase font-sans">Resolução Real</span>
+                <span className="text-white font-bold text-sm block">{realResolutionLabel}</span>
+                <span className="text-[10px] text-slate-500 font-sans block">{resolutionSourceNote}</span>
+              </div>
+              <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800 space-y-0.5">
+                <span className="text-slate-500 block text-[10px] uppercase font-sans">Taxa de Atualização</span>
+                <span className="text-emerald-400 font-bold text-sm block">
+                  {realRefreshRate !== null ? `${realRefreshRate} Hz` : `~${browserRafFps} Hz`}
                 </span>
-              )}
+                <span className="text-[10px] text-slate-500 font-sans block">
+                  {realRefreshRate !== null ? `Janela rAF: ~${browserRafFps} FPS` : 'Estimativa rAF do navegador'}
+                </span>
+              </div>
+              <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800 space-y-0.5">
+                <span className="text-slate-500 block text-[10px] uppercase font-sans">{t.peripherals.colorDepth}</span>
+                <span className="text-white font-bold text-sm block">{realColorBits}-bit</span>
+                <span className="text-[10px] text-slate-500 font-sans block">
+                  {displayInfo.bitsPerPel ? 'Reportado pelo Windows' : 'Reportado pelo navegador'}
+                </span>
+              </div>
+              <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800 space-y-0.5">
+                <span className="text-slate-500 block text-[10px] uppercase font-sans">{t.peripherals.dpiScale}</span>
+                <span className="text-white font-bold text-sm block">{Math.round(dpr * 100)}%</span>
+                <span className="text-[10px] text-slate-500 font-sans block">Escala de texto do Windows</span>
+              </div>
             </div>
-          </div>
 
-          {/* Browser rAF notice banner */}
-          <div className="p-3.5 rounded-lg bg-[#141829] border border-purple-500/30 text-xs flex items-start gap-2.5 text-purple-300">
-            <Info className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
-            <span>{t.peripherals.browserRafNotice}</span>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
-            <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800">
-              <span className="text-slate-500 block text-[10px] uppercase">{t.peripherals.activeResolution}</span>
-              <span className="text-white font-bold">{window.screen.width} x {window.screen.height}</span>
-            </div>
-            <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800">
-              <span className="text-slate-500 block text-[10px] uppercase">{t.peripherals.browserRafEstimate}</span>
-              <span className="text-cyan-400 font-bold">~{browserRafFps} FPS</span>
-            </div>
-            <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800">
-              <span className="text-slate-500 block text-[10px] uppercase">{t.peripherals.colorDepth}</span>
-              <span className="text-white font-bold">{window.screen.colorDepth}-bit RGB</span>
-            </div>
-            <div className="p-3 bg-[#0a0c13] rounded-lg border border-slate-800">
-              <span className="text-slate-500 block text-[10px] uppercase">{t.peripherals.dpiScale}</span>
-              <span className="text-white font-bold">{(window.devicePixelRatio * 100).toFixed(0)}%</span>
-            </div>
-          </div>
-
-          <div className="space-y-2 pt-2">
-            <span className="text-xs font-bold text-slate-300 uppercase block">
-              {t.peripherals.deadPixelTitle}
-            </span>
-            <div className="flex gap-2">
-              {[
-                { name: t.peripherals.patternBlack, color: '#000000' },
-                { name: t.peripherals.patternWhite, color: '#ffffff' },
-                { name: t.peripherals.patternRed, color: '#ff0000' },
-                { name: t.peripherals.patternGreen, color: '#00ff00' },
-                { name: t.peripherals.patternBlue, color: '#0000ff' },
-              ].map((pattern) => (
-                <button
-                  key={pattern.name}
-                  onClick={() => setFullscreenColor(pattern.color)}
-                  className="px-3 py-2 rounded-lg text-xs font-bold border border-slate-700 hover:border-purple-400 text-white cursor-pointer transition-colors"
-                  style={{ backgroundColor: pattern.color === '#ffffff' ? '#333' : pattern.color }}
-                >
-                  {pattern.name}
-                </button>
-              ))}
+            <div className="space-y-2 pt-2">
+              <span className="text-xs font-bold text-slate-300 uppercase block">
+                {t.peripherals.deadPixelTitle}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { name: t.peripherals.patternBlack, color: '#000000' },
+                  { name: t.peripherals.patternWhite, color: '#ffffff' },
+                  { name: t.peripherals.patternRed, color: '#ff0000' },
+                  { name: t.peripherals.patternGreen, color: '#00ff00' },
+                  { name: t.peripherals.patternBlue, color: '#0000ff' },
+                ].map((pattern) => (
+                  <button
+                    key={pattern.name}
+                    onClick={() => setFullscreenColor(pattern.color)}
+                    className="px-3 py-2 rounded-lg text-xs font-bold border border-slate-700 hover:border-purple-400 text-white cursor-pointer transition-colors"
+                    style={{ backgroundColor: pattern.color === '#ffffff' ? '#333' : pattern.color }}
+                  >
+                    {pattern.name}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>

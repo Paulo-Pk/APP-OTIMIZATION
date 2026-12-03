@@ -1,13 +1,11 @@
 import React from 'react';
 import {
   Zap,
-  ShieldAlert,
   CheckCircle2,
   X,
   History,
-  AlertTriangle,
 } from 'lucide-react';
-import { SystemTweak } from '../../types';
+import { OptimizationLevel, SystemTweak } from '../../types';
 import { useI18n } from '../../i18n';
 
 interface BoostConfirmModalProps {
@@ -15,13 +13,21 @@ interface BoostConfirmModalProps {
   onClose: () => void;
   onConfirm: () => void;
   pendingTweaks: SystemTweak[];
+  profileLevel?: OptimizationLevel;
 }
+
+const PROFILE_LABELS: Record<OptimizationLevel, string> = {
+  conservative: 'Conservador',
+  balanced: 'Equilibrado',
+  advanced: 'Avançado',
+};
 
 export const BoostConfirmModal: React.FC<BoostConfirmModalProps> = ({
   isOpen,
   onClose,
   onConfirm,
   pendingTweaks,
+  profileLevel = 'balanced',
 }) => {
   const { t } = useI18n();
 
@@ -38,7 +44,7 @@ export const BoostConfirmModal: React.FC<BoostConfirmModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-black text-white uppercase tracking-wider">
-                {t.modalBoost.title}
+                {t.modalBoost.title} · {PROFILE_LABELS[profileLevel]}
               </h2>
               <span className="text-xs text-slate-400">
                 {t.modalBoost.subtitle}
@@ -60,35 +66,39 @@ export const BoostConfirmModal: React.FC<BoostConfirmModalProps> = ({
             <History className="w-4 h-4" /> {t.modalBoost.restorePointScheduled}
           </div>
           <p className="text-slate-400">
-            {t.modalBoost.tweaksIdentifiedDesc} ({pendingTweaks.length})
+            {pendingTweaks.length > 0
+              ? `${t.modalBoost.tweaksIdentifiedDesc} (${pendingTweaks.length})`
+              : 'Todos os ajustes elegíveis deste perfil já estão aplicados ou aguardando conexão com o agente.'}
           </p>
         </div>
 
         {/* Proposed Tweaks List */}
-        <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
-          {pendingTweaks.map((tweak) => (
-            <div
-              key={tweak.id}
-              className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800/80 flex items-center justify-between gap-3 text-xs"
-            >
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-white">{tweak.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-500/10 text-purple-300 border border-purple-500/30">
-                    {tweak.category}
-                  </span>
+        {pendingTweaks.length > 0 && (
+          <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+            {pendingTweaks.map((tweak) => (
+              <div
+                key={tweak.id}
+                className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800/80 flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-white">{tweak.name}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/30">
+                      {tweak.category}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {tweak.expectedBenefit}
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-400">
-                  {tweak.expectedBenefit}
-                </div>
-              </div>
 
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shrink-0">
-                {t.common.risk}: {tweak.risk}
-              </span>
-            </div>
-          ))}
-        </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shrink-0">
+                  {t.common.risk}: {tweak.risk}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex items-center justify-between pt-3 border-t border-slate-800">
@@ -106,7 +116,8 @@ export const BoostConfirmModal: React.FC<BoostConfirmModalProps> = ({
 
             <button
               onClick={onConfirm}
-              className="px-5 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 flex items-center gap-2"
+              disabled={pendingTweaks.length === 0}
+              className="px-5 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 flex items-center gap-2"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>{t.common.confirm}</span>

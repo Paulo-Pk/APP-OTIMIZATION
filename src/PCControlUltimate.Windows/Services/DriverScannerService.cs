@@ -252,10 +252,137 @@ public static class DriverScannerService
     private static string ResolveVendorSupportUrl(string deviceName, string vendor)
     {
         string combined = $"{deviceName} {vendor}".ToUpperInvariant();
-        if (combined.Contains("NVIDIA")) return "https://www.nvidia.com/Download/index.aspx";
-        if (combined.Contains("AMD") || combined.Contains("RADEON")) return "https://www.amd.com/en/support";
-        if (combined.Contains("INTEL")) return "https://www.intel.com/content/www/us/en/download-center/home.html";
+        if (combined.Contains("NVIDIA")) return "https://www.nvidia.com/pt-br/drivers/";
+        if (combined.Contains("AMD") || combined.Contains("RADEON")) return "https://www.amd.com/pt/support/download/drivers.html";
+        if (combined.Contains("INTEL")) return "https://www.intel.com.br/content/www/br/pt/download-center/home.html";
         if (combined.Contains("REALTEK")) return "https://www.realtek.com/Download/Index?cate_id=194";
-        return "https://support.microsoft.com/windows";
+        if (combined.Contains("QUALCOMM") || combined.Contains("ATHEROS")) return "https://www.catalog.update.microsoft.com/";
+        if (combined.Contains("MEDIATEK")) return "https://www.catalog.update.microsoft.com/";
+        if (combined.Contains("LOGITECH")) return "https://support.logi.com/hc/pt-br";
+        if (combined.Contains("RAZER")) return "https://www.razer.com/synapse-4";
+        if (combined.Contains("CORSAIR")) return "https://www.corsair.com/br/pt/s/downloads";
+        if (combined.Contains("DELL")) return "https://www.dell.com/support/home/pt-br";
+        if (combined.Contains("LENOVO")) return "https://pcsupport.lenovo.com/br/pt";
+        if (combined.Contains("ASUS")) return "https://www.asus.com/br/support/download-center/";
+        if (combined.Contains("ACER")) return "https://www.acer.com/br-pt/support/drivers-and-manuals";
+        if (combined.Contains("HP") || combined.Contains("HEWLETT")) return "https://support.hp.com/br-pt/drivers";
+        if (combined.Contains("MSI")) return "https://br.msi.com/support/download/";
+        if (combined.Contains("GIGABYTE")) return "https://www.gigabyte.com/br/Support";
+        if (combined.Contains("SAMSUNG")) return "https://semiconductor.samsung.com/consumer-storage/support/tools/";
+        return "https://support.microsoft.com/pt-br/windows/atualizar-drivers-manualmente-no-windows-ec62f46c-ff14-c91d-9ad9-c091cfc2e820";
+    }
+
+    public record OfficialDriverUpdateCandidate(
+        string Title,
+        string DriverModel,
+        string DriverManufacturer,
+        string DriverClass,
+        string DriverVerDate,
+        string LatestVersion,
+        string Source,
+        string SupportUrl
+    );
+
+    public record DriverUpdateCheckReport(
+        bool Success,
+        string Source,
+        string CheckedAtUtc,
+        IReadOnlyList<OfficialDriverUpdateCandidate> AvailableUpdates,
+        string? Note
+    );
+
+    /// <summary>
+    /// Queries Windows Update Agent (read-only COM API, works without Administrator rights) for
+    /// official WHQL driver updates published by hardware manufacturers for this exact machine.
+    /// Never downloads, installs, or fabricates version numbers.
+    /// </summary>
+    public static DriverUpdateCheckReport CheckOfficialDriverUpdates()
+    {
+        string checkedAt = DateTime.UtcNow.ToString("O");
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return new DriverUpdateCheckReport(false, "Indisponível", checkedAt, Array.Empty<OfficialDriverUpdateCandidate>(),
+                "A consulta de atualizações oficiais de drivers requer Windows.");
+        }
+
+        try
+        {
+            Type? sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
+            if (sessionType == null)
+            {
+                return new DriverUpdateCheckReport(false, "Windows Update Agent", checkedAt, Array.Empty<OfficialDriverUpdateCandidate>(),
+                    "Windows Update Agent indisponível neste sistema. Use os links oficiais dos fabricantes abaixo.");
+            }
+
+            dynamic session = Activator.CreateInstance(sessionType)!;
+            dynamic searcher = session.CreateUpdateSearcher();
+            searcher.Online = true;
+            dynamic searchResult = searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0");
+
+            var updates = new List<OfficialDriverUpdateCandidate>();
+            int count = (int)searchResult.Updates.Count;
+            for (int i = 0; i < count; i++)
+            {
+                dynamic upd = searchResult.Updates.Item(i);
+                string title = Convert.ToString(upd.Title) ?? "Driver Oficial";
+                string model = string.Empty;
+                string mfg = string.Empty;
+                string drvClass = string.Empty;
+                string verDate = "N/D";
+                string latestVersion = string.Empty;
+
+                try { model = Convert.ToString(upd.DriverModel) ?? string.Empty; } catch { }
+                try { mfg = Convert.ToString(upd.DriverManufacturer) ?? string.Empty; } catch { }
+                try { drvClass = Convert.ToString(upd.DriverClass) ?? string.Empty; } catch { }
+                try
+                {
+                    DateTime dt = Convert.ToDateTime(upd.DriverVerDate);
+                    if (dt.Year >= 2000) verDate = dt.ToString("yyyy-MM-dd");
+                }
+                catch { }
+
+                // Extract version pattern from official driver title when present (e.g. "32.0.15.6636" or "10.0.22621.1")
+                var verMatch = System.Text.RegularExpressions.Regex.Match(title, @"\b\d+\.\d+\.\d+(?:\.\d+)?\b");
+                if (verMatch.Success)
+                {
+                    latestVersion = verMatch.Value;
+                }
+                else if (verDate != "N/D")
+                {
+                    latestVersion = $"Pacote {verDate}";
+                }
+                else
+                {
+                    latestVersion = "Disponível no Windows Update";
+                }
+
+                updates.Add(new OfficialDriverUpdateCandidate(
+                    Title: title,
+                    DriverModel: string.IsNullOrWhiteSpace(model) ? title : model,
+                    DriverManufacturer: string.IsNullOrWhiteSpace(mfg) ? "Fabricante Oficial" : mfg,
+                    DriverClass: drvClass,
+                    DriverVerDate: verDate,
+                    LatestVersion: latestVersion,
+                    Source: "Catálogo Oficial Windows Update (WHQL)",
+                    SupportUrl: ResolveVendorSupportUrl($"{model} {title}", mfg)
+                ));
+            }
+
+            string note = updates.Count > 0
+                ? $"{updates.Count} atualização(ões) oficial(is) de driver encontrada(s) no Catálogo Oficial do Windows Update."
+                : "Nenhuma atualização pendente no Catálogo Oficial do Windows Update. Para versões beta/Game Ready recém-lançadas, verifique também o portal oficial da GPU.";
+
+            return new DriverUpdateCheckReport(true, "Catálogo Oficial Windows Update (WHQL)", checkedAt, updates, note);
+        }
+        catch (Exception ex)
+        {
+            return new DriverUpdateCheckReport(
+                false,
+                "Windows Update Agent",
+                checkedAt,
+                Array.Empty<OfficialDriverUpdateCandidate>(),
+                $"Não foi possível consultar o Catálogo Oficial agora ({ex.GetType().Name}). Você ainda pode verificar diretamente nos links oficiais dos fabricantes abaixo."
+            );
+        }
     }
 }

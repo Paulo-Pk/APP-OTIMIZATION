@@ -57,6 +57,7 @@ public class PrivilegedAgentServer : IDisposable
     private readonly ConcurrentDictionary<string, DesktopGoogleAuthSession> _googleAuthSessions = new(StringComparer.Ordinal);
     private readonly object _lifecycleLock = new();
     private readonly object _rateLimitLock = new();
+    private LocalhostOAuthTcpBridge? _oauthTcpBridge;
     private CancellationTokenSource? _cts;
     private bool _disposed;
 
@@ -230,8 +231,8 @@ public class PrivilegedAgentServer : IDisposable
             "/api/software/install" or "/api/software/upgrade" or "/api/software/uninstall" => TimeSpan.FromMinutes(5),
             "/api/debloat/purge" or "/api/cleaner/purge-extended" or "/api/cleaner/delete-selected" or "/api/disk/analyze" or "/api/disk/duplicates" => TimeSpan.FromSeconds(120),
             "/api/debloat/scan" or "/api/cleaner/extended-scan" or "/api/cleaner/preview" or "/api/software/upgrades" or "/api/snapshot/create" or "/api/snapshot/restore" or "/api/diagnostics/repair" => TimeSpan.FromSeconds(60),
-            "/api/drivers" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
-            "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" or "/api/processes/monitor" or "/api/startup/list" or "/api/privacy/inspect" => TimeSpan.FromSeconds(30),
+            "/api/drivers" or "/api/drivers/check-updates" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
+            "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" or "/api/processes/monitor" or "/api/startup/list" or "/api/privacy/inspect" or "/api/peripherals/devices" or "/api/ai/diagnose" => TimeSpan.FromSeconds(30),
             _ => TimeSpan.FromSeconds(15)
         };
 
@@ -540,26 +541,14 @@ public class PrivilegedAgentServer : IDisposable
                 string oauthBody = await ReadBoundedBodyAsync(req, cancellationToken);
                 using var oauthDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(oauthBody) ? "{}" : oauthBody);
                 string state = oauthDoc.RootElement.TryGetProperty("state", out var stateEl) ? (stateEl.GetString() ?? "").Trim() : "";
+                string? idToken = oauthDoc.RootElement.TryGetProperty("idToken", out var idEl) ? idEl.GetString() : null;
+                string? accessToken = oauthDoc.RootElement.TryGetProperty("accessToken", out var accEl) ? accEl.GetString() : null;
+                string? email = oauthDoc.RootElement.TryGetProperty("email", out var emEl) ? emEl.GetString() : null;
+                string? displayName = oauthDoc.RootElement.TryGetProperty("displayName", out var dnEl) ? dnEl.GetString() : null;
+                string? photoUrl = oauthDoc.RootElement.TryGetProperty("photoURL", out var phEl) ? phEl.GetString() : null;
 
-                PruneExpiredGoogleAuthSessions();
-                if (string.IsNullOrWhiteSpace(state) ||
-                    !_googleAuthSessions.TryGetValue(state, out var session) ||
-                    session.ExpiresAtUtc < DateTimeOffset.UtcNow ||
-                    session.Completed)
-                {
-                    await SendJsonAsync(res, new { success = false, error = "INVALID_OR_EXPIRED_OAUTH_STATE" }, 400);
-                    return;
-                }
-
-                session.IdToken = oauthDoc.RootElement.TryGetProperty("idToken", out var idEl) ? idEl.GetString() : null;
-                session.AccessToken = oauthDoc.RootElement.TryGetProperty("accessToken", out var accEl) ? accEl.GetString() : null;
-                session.Email = oauthDoc.RootElement.TryGetProperty("email", out var emEl) ? emEl.GetString() : null;
-                session.DisplayName = oauthDoc.RootElement.TryGetProperty("displayName", out var dnEl) ? dnEl.GetString() : null;
-                session.PhotoUrl = oauthDoc.RootElement.TryGetProperty("photoURL", out var phEl) ? phEl.GetString() : null;
-                session.Completed = true;
-
-                WriteAuditLog("GOOGLE_AUTH_COMPLETED", $"Loopback Google OAuth handoff completed for {session.Email ?? "account"}.");
-                await SendJsonAsync(res, new { success = true, message = "Autenticação enviada com sucesso para o PC Control Ultimate." });
+                var (_, statusCode, payload) = CompleteGoogleAuthSession(state, idToken, accessToken, email, displayName, photoUrl);
+                await SendJsonAsync(res, payload, statusCode);
                 return;
             }
 
@@ -658,6 +647,13 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
+            if (path == "/api/peripherals/devices" && req.HttpMethod == "GET")
+            {
+                var peripherals = await Task.Run(() => DisplaySettingsService.GetConnectedPeripherals(), cancellationToken);
+                await SendJsonAsync(res, peripherals);
+                return;
+            }
+
             if (path == "/api/drivers" && req.HttpMethod == "GET")
             {
                 var drivers = DriverScannerService.QuerySignedDrivers();
@@ -667,6 +663,13 @@ public class PrivilegedAgentServer : IDisposable
                     scanError = DriverScannerService.LastError,
                     drivers
                 });
+                return;
+            }
+
+            if (path == "/api/drivers/check-updates" && req.HttpMethod == "GET")
+            {
+                var report = await Task.Run(() => DriverScannerService.CheckOfficialDriverUpdates(), cancellationToken);
+                await SendJsonAsync(res, report);
                 return;
             }
 
@@ -1115,13 +1118,39 @@ public class PrivilegedAgentServer : IDisposable
                         string requestedBase = doc.RootElement.TryGetProperty("authBaseUrl", out var baseEl)
                             ? (baseEl.GetString() ?? "").Trim().TrimEnd('/')
                             : string.Empty;
-                        bool hasLocalWebRoot = File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html"));
-                        string localBridgeBase = _localhostPrefixBound
-                            ? $"http://localhost:{Port}"
-                            : $"http://127.0.0.1:{Port}";
-                        string bridgeBaseUrl = !string.IsNullOrWhiteSpace(requestedBase) && IsAllowedOAuthCallbackOrigin(requestedBase)
-                            ? requestedBase
-                            : (hasLocalWebRoot ? localBridgeBase : DefaultDesktopAuthBridgeBaseUrl);
+                        string webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+                        bool hasLocalWebRoot = File.Exists(Path.Combine(webRoot, "index.html"));
+
+                        string bridgeBaseUrl;
+                        int callbackPort = Port;
+
+                        if (!string.IsNullOrWhiteSpace(requestedBase) && IsAllowedOAuthCallbackOrigin(requestedBase))
+                        {
+                            bridgeBaseUrl = requestedBase;
+                        }
+                        else if (hasLocalWebRoot)
+                        {
+                            // Always prefer the zero-admin TcpListener bridge bound to http://localhost:<port>
+                            // because Firebase Auth authorizes "localhost" natively and rejects "127.0.0.1".
+                            try
+                            {
+                                lock (_lifecycleLock)
+                                {
+                                    _oauthTcpBridge ??= new LocalhostOAuthTcpBridge(webRoot, CompleteGoogleAuthSession, WriteAuditLog);
+                                    callbackPort = _oauthTcpBridge.EnsureStarted();
+                                }
+                                bridgeBaseUrl = $"http://localhost:{callbackPort}";
+                            }
+                            catch (Exception ex)
+                            {
+                                WriteAuditLog("OAUTH_BRIDGE_FALLBACK", $"TcpListener bridge failed: {ex.Message}");
+                                bridgeBaseUrl = _localhostPrefixBound ? $"http://localhost:{Port}" : DefaultDesktopAuthBridgeBaseUrl;
+                            }
+                        }
+                        else
+                        {
+                            bridgeBaseUrl = DefaultDesktopAuthBridgeBaseUrl;
+                        }
 
                         _googleAuthSessions[state] = new DesktopGoogleAuthSession
                         {
@@ -1130,7 +1159,7 @@ public class PrivilegedAgentServer : IDisposable
                             Completed = false
                         };
 
-                        string launchUrl = $"{bridgeBaseUrl}/?desktop_auth=1&state={Uri.EscapeDataString(state)}&port={Port}";
+                        string launchUrl = $"{bridgeBaseUrl}/?desktop_auth=1&state={Uri.EscapeDataString(state)}&port={callbackPort}";
                         bool browserLaunched = false;
                         try
                         {
@@ -1142,7 +1171,7 @@ public class PrivilegedAgentServer : IDisposable
                             WriteAuditLog("GOOGLE_AUTH_LAUNCH_WARN", $"Could not auto-launch browser: {ex.Message}");
                         }
 
-                        WriteAuditLog("GOOGLE_AUTH_STARTED", "Created loopback Google OAuth session.");
+                        WriteAuditLog("GOOGLE_AUTH_STARTED", $"Created loopback Google OAuth session on {bridgeBaseUrl}.");
                         await SendJsonAsync(res, new
                         {
                             success = true,
@@ -1680,6 +1709,49 @@ public class PrivilegedAgentServer : IDisposable
                         await SendJsonAsync(res, result, result.Success ? 200 : 400);
                         return;
                     }
+
+                    if (path == "/api/ai/diagnose")
+                    {
+                        string userQuestion = doc.RootElement.TryGetProperty("userQuestion", out var qEl)
+                            ? (qEl.GetString() ?? "").Trim()
+                            : "";
+                        if (string.IsNullOrWhiteSpace(userQuestion))
+                        {
+                            await SendJsonAsync(res, new { success = false, error = "Informe uma pergunta para o diagnóstico." }, 400);
+                            return;
+                        }
+
+                        string? profileName = null;
+                        string? profileGames = null;
+                        if (doc.RootElement.TryGetProperty("userProfile", out var profEl) && profEl.ValueKind == JsonValueKind.Object)
+                        {
+                            if (profEl.TryGetProperty("displayName", out var dnEl)) profileName = dnEl.GetString();
+                            if (profEl.TryGetProperty("favoriteGames", out var fgEl)) profileGames = fgEl.GetString();
+                        }
+
+                        HardwareSnapshot? liveSnapshot = null;
+                        if (_hardwareMonitor != null)
+                        {
+                            try { liveSnapshot = await _hardwareMonitor.CaptureSnapshotAsync(); } catch { }
+                        }
+
+                        string localAnswer = BuildLocalDiagnosticAssistantResponse(
+                            userQuestion,
+                            liveSnapshot,
+                            UacElevationBridge.IsRunningAsAdministrator(),
+                            profileName,
+                            profileGames
+                        );
+
+                        await SendJsonAsync(res, new
+                        {
+                            success = true,
+                            isOffline = true,
+                            mode = "local_agent",
+                            response = localAnswer
+                        });
+                        return;
+                    }
                 }
                 finally
                 {
@@ -1907,6 +1979,149 @@ public class PrivilegedAgentServer : IDisposable
         return true;
     }
 
+    private (bool Success, int StatusCode, object Payload) CompleteGoogleAuthSession(
+        string state,
+        string? idToken,
+        string? accessToken,
+        string? email,
+        string? displayName,
+        string? photoUrl)
+    {
+        PruneExpiredGoogleAuthSessions();
+        if (string.IsNullOrWhiteSpace(state) ||
+            !_googleAuthSessions.TryGetValue(state, out var session) ||
+            session.ExpiresAtUtc < DateTimeOffset.UtcNow ||
+            session.Completed)
+        {
+            return (false, 400, new { success = false, error = "INVALID_OR_EXPIRED_OAUTH_STATE" });
+        }
+
+        session.IdToken = idToken;
+        session.AccessToken = accessToken;
+        session.Email = email;
+        session.DisplayName = displayName;
+        session.PhotoUrl = photoUrl;
+        session.Completed = true;
+
+        WriteAuditLog("GOOGLE_AUTH_COMPLETED", $"Loopback Google OAuth handoff completed for {session.Email ?? "account"}.");
+        return (true, 200, new { success = true, message = "Autenticação enviada com sucesso para o PC Control Ultimate." });
+    }
+
+    private static string BuildLocalDiagnosticAssistantResponse(
+        string question,
+        HardwareSnapshot? snap,
+        bool isElevated,
+        string? profileName,
+        string? favoriteGames)
+    {
+        string q = question.ToLowerInvariant();
+        var sb = new StringBuilder();
+
+        string greeting = !string.IsNullOrWhiteSpace(profileName)
+            ? $"Olá, {profileName.Split(' ')[0]}! Aqui está o diagnóstico local baseado nos sensores reais do seu PC:"
+            : "Aqui está o diagnóstico local baseado nos sensores reais do seu PC:";
+        sb.AppendLine(greeting);
+        sb.AppendLine();
+
+        double? ramUsagePercent = (snap?.RamUsedGb.HasValue == true && snap.RamTotalGb.HasValue && snap.RamTotalGb.Value > 0)
+            ? Math.Round((snap.RamUsedGb.Value / snap.RamTotalGb.Value) * 100.0, 1)
+            : null;
+
+        // Real telemetry summary
+        sb.AppendLine("### Leitura Atual do Sistema");
+        if (snap != null)
+        {
+            string cpuTempText = snap.CpuPackageTemp.HasValue
+                ? $"{snap.CpuPackageTemp.Value:F1} °C"
+                : (isElevated ? "Sensor não exposto pelo hardware" : "Requer modo Administrador (sem ACPI térmico)");
+            string cpuLoadText = snap.CpuTotalLoad.HasValue ? $"{snap.CpuTotalLoad.Value:F1}%" : "Indisponível";
+            string gpuTempText = snap.GpuCoreTemp.HasValue ? $"{snap.GpuCoreTemp.Value:F1} °C" : "Indisponível";
+            string gpuHotspotText = snap.GpuHotspotTemp.HasValue ? $"{snap.GpuHotspotTemp.Value:F1} °C" : "Indisponível";
+            string ramText = ramUsagePercent.HasValue
+                ? $"{ramUsagePercent.Value:F1}% ({snap.RamUsedGb!.Value:F1}/{snap.RamTotalGb!.Value:F1} GB)"
+                : "Indisponível";
+
+            sb.AppendLine($"- **CPU**: Uso {cpuLoadText} | Temperatura: {cpuTempText}");
+            sb.AppendLine($"- **GPU**: Núcleo {gpuTempText} | Hotspot: {gpuHotspotText}");
+            sb.AppendLine($"- **Memória RAM**: {ramText} em uso");
+            if (snap.GpuCoreTemp.HasValue && snap.GpuHotspotTemp.HasValue)
+            {
+                double delta = Math.Round(snap.GpuHotspotTemp.Value - snap.GpuCoreTemp.Value, 1);
+                sb.AppendLine($"- **Delta Térmico GPU (Hotspot − Core)**: {delta:F1} °C {(delta > 20 ? "(atenção: possível ressecamento de pasta térmica)" : "(dentro do normal)")}");
+            }
+        }
+        else
+        {
+            sb.AppendLine("- Telemetria em tempo real indisponível no momento.");
+        }
+
+        sb.AppendLine($"- **Privilégio do Aplicativo**: {(isElevated ? "Administrador (acesso completo)" : "Usuário Padrão / Portátil (sem elevação UAC)")}");
+        sb.AppendLine();
+
+        // Context-aware recommendations based on the user's question and live data
+        sb.AppendLine("### Recomendações para a sua Pergunta");
+        bool matchedTopic = false;
+
+        if (q.Contains("temp") || q.Contains("quente") || q.Contains("calor") || q.Contains("thermal") || q.Contains("pasta") || q.Contains("hotspot") || q.Contains("throttling"))
+        {
+            matchedTopic = true;
+            if (snap?.CpuPackageTemp.HasValue == true && snap.CpuPackageTemp.Value >= 85)
+                sb.AppendLine("- **Alerta CPU**: A CPU está acima de 85 °C. Verifique obstrução nas saídas de ar, curva de ventoinhas e plano de energia.");
+            else if (snap?.CpuPackageTemp.HasValue == true)
+                sb.AppendLine($"- **CPU sob controle**: {snap.CpuPackageTemp.Value:F1} °C está em faixa segura para uso normal.");
+            else if (!isElevated)
+                sb.AppendLine("- **Sensor de CPU no modo portátil**: Sem privilégio de Administrador, o Windows bloqueia leitura direta de MSR da CPU. Use o perfil Conservador ou execute como Administrador quando possível.");
+
+            if (snap?.GpuCoreTemp.HasValue == true && snap.GpuHotspotTemp.HasValue && (snap.GpuHotspotTemp.Value - snap.GpuCoreTemp.Value) > 20)
+                sb.AppendLine("- **Hotspot elevado**: A diferença entre núcleo e hotspot da GPU passou de 20 °C — recomenda-se limpeza interna e revisão de pasta/thermal pads.");
+            else
+                sb.AppendLine("- Mantenha entradas de ar livres e monitore a temperatura durante 5 minutos de carga real no Painel Central.");
+        }
+
+        if (q.Contains("fps") || q.Contains("trav") || q.Contains("stutter") || q.Contains("lag") || q.Contains("jogo") || q.Contains("game") || q.Contains("otimiz"))
+        {
+            matchedTopic = true;
+            sb.AppendLine("- Na **Central de Otimização**, salve seu **Perfil Atual** antes de aplicar o perfil **Conservador** ou **Equilibrado** para poder voltar quando quiser.");
+            if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 80)
+                sb.AppendLine($"- **RAM alta ({ramUsagePercent.Value:F0}%)**: Feche abas de navegador e apps em segundo plano antes de jogar para evitar travamentos por paginação em disco.");
+            sb.AppendLine("- No **Laboratório de Desempenho**, selecione o jogo instalado ou em execução para medir FPS médio, 1% Low e estabilidade de frametime.");
+            if (!string.IsNullOrWhiteSpace(favoriteGames))
+                sb.AppendLine($"- Para seus jogos favoritos ({favoriteGames}), priorize drivers de GPU atualizados na **Central de Drivers** e cabo Ethernet no **Laboratório de Rede**.");
+        }
+
+        if (q.Contains("rede") || q.Contains("ping") || q.Contains("internet") || q.Contains("wifi") || q.Contains("wi-fi") || q.Contains("dns") || q.Contains("pacote"))
+        {
+            matchedTopic = true;
+            sb.AppendLine("- Execute o **Laboratório de Rede** para comparar ICMP, Handshake TCP, resolução DNS e velocidade real de download.");
+            sb.AppendLine("- Se o jitter estiver acima de 10 ms em Wi-Fi, teste via cabo Ethernet ou banda 5 GHz para estabilizar partidas online.");
+        }
+
+        if (q.Contains("driver") || q.Contains("atualiz"))
+        {
+            matchedTopic = true;
+            sb.AppendLine("- Abra a **Central de Drivers** e clique em **Verificar Versão Oficial** para checar atualizações WHQL disponíveis e links oficiais de NVIDIA, AMD, Intel e Realtek.");
+        }
+
+        if (q.Contains("ram") || q.Contains("mem") || q.Contains("disco") || q.Contains("limp") || q.Contains("lento") || q.Contains("inicia"))
+        {
+            matchedTopic = true;
+            sb.AppendLine("- Use o **Limpar PC** para remover arquivos temporários e caches seguros do usuário (funciona mesmo sem Administrador).");
+            sb.AppendLine("- Revise programas que iniciam junto com o Windows em **Inicialização** para reduzir o uso de RAM no boot.");
+        }
+
+        if (!matchedTopic)
+        {
+            if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 80)
+                sb.AppendLine($"- Sua RAM está em **{ramUsagePercent.Value:F0}%**. Fechar programas em segundo plano trará alívio imediato.");
+            if (snap?.CpuTotalLoad.HasValue == true && snap.CpuTotalLoad.Value >= 85)
+                sb.AppendLine($"- Sua CPU está com **{snap.CpuTotalLoad.Value:F0}%** de carga. Confira o **Monitor de Processos** para identificar o aplicativo consumindo recursos.");
+            sb.AppendLine("- Para otimização segura com reversão garantida, use a **Central de Otimização** (com backup do Perfil Atual).");
+            sb.AppendLine("- Você pode perguntar especificamente sobre **temperatura**, **quedas de FPS**, **rede/ping**, **drivers** ou **uso de memória/disco**.");
+        }
+
+        return sb.ToString().Trim();
+    }
+
     private void PruneExpiredGoogleAuthSessions()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -1945,6 +2160,8 @@ public class PrivilegedAgentServer : IDisposable
                 {
                     _listener.Stop();
                 }
+                _oauthTcpBridge?.Dispose();
+                _oauthTcpBridge = null;
                 WriteAuditLog("SERVER_STOP", "PrivilegedAgentServer stopped cleanly.");
             }
             catch { }
@@ -1960,6 +2177,8 @@ public class PrivilegedAgentServer : IDisposable
             {
                 _cts?.Cancel();
                 if (_listener.IsListening) _listener.Stop();
+                _oauthTcpBridge?.Dispose();
+                _oauthTcpBridge = null;
             }
             catch { }
 

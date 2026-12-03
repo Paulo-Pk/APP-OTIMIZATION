@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import {
   Zap,
   RotateCcw,
-  Filter,
   Check,
+  BookmarkCheck,
+  History,
 } from 'lucide-react';
 import {
   SystemTweak,
@@ -12,46 +13,63 @@ import {
 } from '../../types';
 import { useI18n } from '../../i18n';
 
+interface BaselineProfileSnapshot {
+  capturedAt: string;
+  appliedTweakIds: string[];
+  totalInspected: number;
+}
+
 interface BoostCenterViewProps {
   tweaks: SystemTweak[];
   onToggleTweak: (id: string) => void;
   onApplyAllLevel: (level: OptimizationLevel) => void;
   onRestoreAll: () => void;
-  onOpenBoostModal: () => void;
+  onOpenBoostModal: (level: OptimizationLevel) => void;
+  baselineProfile?: BaselineProfileSnapshot | null;
+  onCaptureBaseline?: () => void;
+  onRestoreBaseline?: () => void;
 }
 
 const plainTweakText: Record<string, { title: string; explanation: string }> = {
-  'perf-mmcss': { title: 'Ajustar prioridades de tarefas multimídia', explanation: 'Muda como o Windows distribui o tempo do processador. O resultado varia e não garante mais FPS.' },
-  'perf-game-dvr': { title: 'Desligar gravação automática do Xbox', explanation: 'Evita a captura de vídeo em segundo plano. Clipes automáticos podem deixar de funcionar.' },
-  'perf-hpet': { title: 'Ajustar a resposta do processador', explanation: 'Muda uma regra de agendamento de tarefas do Windows. Pode não trazer diferença perceptível.' },
-  'perf-tcp-nagle': { title: 'Ajustar tráfego de rede multimídia', explanation: 'Muda uma regra de tráfego do Windows. Não reduz ping por si só.' },
-  'start-fast-boot': { title: 'Desligar a inicialização rápida', explanation: 'O PC pode demorar um pouco mais para ligar, mas fará uma inicialização completa.' },
-  'start-edge-preload': { title: 'Evitar pré-carregamento do Edge', explanation: 'Impede o navegador de manter componentes carregados quando você não o está usando.' },
-  'bg-telemetry': { title: 'Reduzir dados de diagnóstico', explanation: 'Reduz os dados de diagnóstico enviados ao Windows quando sua edição permite.' },
-  'bg-cortana-news': { title: 'Ocultar notícias da barra de tarefas', explanation: 'Oculta o painel de notícias e interesses do Windows.' },
-  'power-ultimate-plan': { title: 'Reduzir economia de energia em alguns processos', explanation: 'Pode elevar consumo e temperatura. Não força a CPU a operar no clock máximo.' },
-  'power-pcie-link': { title: 'Ajustar prioridade de tarefas de jogos', explanation: 'Muda uma prioridade usada pelo Windows durante tarefas de jogos; o efeito varia.' },
-  'serv-sysmain': { title: 'Mudar o SysMain para manual', explanation: 'Pode alterar o carregamento de programas. Não é um ganho universal de desempenho.' },
-  'serv-spooler': { title: 'Mudar o serviço de impressão para manual', explanation: 'Se você imprime, o Windows poderá precisar iniciar o serviço quando necessário.' },
-  'mem-standby-clean': { title: 'Manter o cache padrão do Windows', explanation: 'Não limpa a RAM nem aumenta FPS por si só.' },
-  'mem-lock-executive': { title: 'Manter partes do Windows na memória', explanation: 'Pode consumir mais RAM. Só aplique se houver memória disponível suficiente.' },
-  'game-hags': { title: 'Agendamento de GPU por hardware', explanation: 'O resultado varia conforme placa de vídeo, driver e jogo.' },
-  'game-fso-override': { title: 'Ajustar compatibilidade de tela cheia', explanation: 'Pode afetar alguns jogos. Reverta se aparecerem problemas de imagem.' },
-  'sys-delivery-p2p': { title: 'Impedir compartilhamento de atualizações', explanation: 'Evita que seu PC compartilhe atualizações com outros computadores pela rede.' },
-  'sys-transparency': { title: 'Desligar transparências do Windows', explanation: 'Muda a aparência da interface. Não há ganho garantido em PCs modernos.' },
-  'perf-fso-flags': { title: 'Ajustar compatibilidade de tela cheia', explanation: 'É uma opção de compatibilidade; não garante mais FPS.' },
-  'storage-ntfs-lastaccess': { title: 'Reduzir atualização de acesso a arquivos', explanation: 'Muda quando o Windows registra o último acesso de arquivos; o ganho pode ser inexistente.' },
-  'net-tcp-autotuning': { title: 'Manter configuração de retransmissão de rede', explanation: 'Não é uma otimização de ping nem promete reduzir a latência.' },
-  'priv-advertising-id': { title: 'Desativar identificador de anúncios', explanation: 'Reduz o uso do identificador para personalizar anúncios no Windows.' },
-  'maint-startup-delay': { title: 'Reduzir atraso de abertura de programas', explanation: 'Pode alterar o atraso de alguns aplicativos ao iniciar o Windows.' },
+  'perf-mmcss': { title: 'Ajustar prioridades de tarefas multimídia', explanation: 'Muda como o Windows distribui o tempo do processador. O resultado varia conforme o jogo.' },
+  'perf-game-dvr': { title: 'Desligar gravação automática do Xbox', explanation: 'Evita captura de vídeo em segundo plano. Clipes automáticos da Barra de Jogos deixam de funcionar.' },
+  'perf-hpet': { title: 'Ajustar a resposta do processador', explanation: 'Ajusta a regra de agendamento de tarefas do Windows para respostas mais diretas.' },
+  'perf-tcp-nagle': { title: 'Ajustar tráfego de rede multimídia', explanation: 'Altera o controle interno de tráfego multimídia do Windows (não reduz ping por si só).' },
+  'start-fast-boot': { title: 'Desligar a inicialização rápida', explanation: 'Garante inicialização completa do kernel ao ligar o PC (pode aumentar alguns segundos no boot).' },
+  'start-edge-preload': { title: 'Evitar pré-carregamento do Edge', explanation: 'Impede o navegador de manter processos carregados em segundo plano quando não está aberto.' },
+  'bg-telemetry': { title: 'Reduzir dados de diagnóstico', explanation: 'Reduz o envio de dados de diagnóstico do Windows quando a edição permite.' },
+  'bg-cortana-news': { title: 'Ocultar notícias da barra de tarefas', explanation: 'Remove o painel de notícias e interesses da barra de tarefas.' },
+  'power-ultimate-plan': { title: 'Reduzir economia de energia em segundo plano', explanation: 'Prioriza resposta imediata; pode aumentar consumo de bateria e temperatura em notebooks.' },
+  'power-pcie-link': { title: 'Ajustar prioridade de tarefas de jogos', explanation: 'Aumenta a prioridade atribuída pelo Windows a tarefas marcadas como jogos.' },
+  'serv-sysmain': { title: 'Mudar o SysMain para manual', explanation: 'Desativa o pré-carregamento automático de apps em disco. Útil para testar em sistemas com pouca RAM.' },
+  'serv-spooler': { title: 'Mudar serviço de impressão para manual', explanation: 'Mantém o Spooler parado até que você precise imprimir.' },
+  'mem-standby-clean': { title: 'Manter cache padrão do Windows', explanation: 'Mantém o gerenciamento padrão de memória do sistema sem esvaziamento agressivo.' },
+  'mem-lock-executive': { title: 'Manter partes do Windows na RAM', explanation: 'Evita paginação do núcleo do sistema; só aplique se tiver 16 GB ou mais de RAM.' },
+  'game-hags': { title: 'Agendamento de GPU por hardware (HAGS)', explanation: 'Transfere a fila de quadros para a GPU. O efeito varia por placa de vídeo, driver e jogo.' },
+  'game-fso-override': { title: 'Ajustar compatibilidade de tela cheia', explanation: 'Modifica o comportamento de otimizações de tela cheia do Windows. Reverta se notar piscadas.' },
+  'sys-delivery-p2p': { title: 'Impedir compartilhamento de atualizações P2P', explanation: 'Evita que seu PC envie atualizações do Windows para outros computadores pela rede.' },
+  'sys-transparency': { title: 'Desligar transparências do Windows', explanation: 'Desativa efeitos translúcidos da interface para economizar recursos gráficos.' },
+  'perf-fso-flags': { title: 'Ajustar sinalizadores de tela cheia', explanation: 'Opção de compatibilidade de tela cheia; útil para jogos antigos com problemas de exibição.' },
+  'storage-ntfs-lastaccess': { title: 'Reduzir registro de último acesso NTFS', explanation: 'Reduz escritas extras em disco ao ler arquivos no sistema de arquivos NTFS.' },
+  'net-tcp-autotuning': { title: 'Manter retransmissão padrão de rede', explanation: 'Mantém parâmetros seguros de retransmissão TCP no Windows.' },
+  'priv-advertising-id': { title: 'Desativar identificador de anúncios', explanation: 'Desliga o ID de publicidade usado para personalizar anúncios em aplicativos do Windows.' },
+  'maint-startup-delay': { title: 'Reduzir atraso na abertura de programas', explanation: 'Diminui a pausa artificial aplicada pelo Windows ao abrir programas após o login.' },
+};
+
+const profileLabelsPt: Record<OptimizationLevel, string> = {
+  conservative: 'Conservador',
+  balanced: 'Equilibrado',
+  advanced: 'Avançado',
 };
 
 export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
   tweaks,
   onToggleTweak,
-  onApplyAllLevel,
   onRestoreAll,
   onOpenBoostModal,
+  baselineProfile,
+  onCaptureBaseline,
+  onRestoreBaseline,
 }) => {
   const { t } = useI18n();
   const [selectedLevel, setSelectedLevel] = useState<OptimizationLevel>('balanced');
@@ -80,13 +98,19 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
     const matchesCategory =
       selectedCategory === 'all' || item.category === selectedCategory;
 
+    const plainTitle = plainTweakText[item.id]?.title || item.name;
+    const plainDesc = plainTweakText[item.id]?.explanation || item.description;
+    const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
-      searchQuery === '' ||
-      item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.description.toLowerCase().includes(searchQuery.toLowerCase());
+      q === '' ||
+      plainTitle.toLowerCase().includes(q) ||
+      plainDesc.toLowerCase().includes(q) ||
+      item.name.toLowerCase().includes(q);
 
     return matchesLevel && matchesCategory && matchesSearch;
   });
+
+  const activeCount = tweaks.filter((tw) => tw.isApplied).length;
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -98,11 +122,11 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
           </div>
           <h1 className="text-xl font-black text-white mt-0.5">{t.boostCenter.title}</h1>
           <p className="text-xs text-slate-400 mt-1 max-w-xl leading-relaxed">
-            {t.boostCenter.description}
+            Escolha um perfil pronto ou ajuste item por item. Todas as alterações podem ser revertidas para o seu Perfil Atual.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={onRestoreAll}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141724] hover:bg-[#1b2033] border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
@@ -112,46 +136,90 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
           </button>
 
           <button
-            onClick={onOpenBoostModal}
+            onClick={() => onOpenBoostModal(selectedLevel)}
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40"
           >
             <Zap className="w-4 h-4 fill-current" />
-            <span>{t.boostCenter.applyProfile} {selectedLevel.toUpperCase()}</span>
+            <span>Aplicar {profileLabelsPt[selectedLevel]}</span>
           </button>
         </div>
       </div>
 
-      {/* Level Selector & Controls Bar */}
-      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 p-4 rounded-xl bg-[#0f121b] border border-slate-800">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-400 font-semibold mr-1">{t.boostCenter.profileLabel}</span>
-          {(['conservative', 'balanced', 'advanced'] as OptimizationLevel[]).map(
-            (lvl) => {
-              const isActive = selectedLevel === lvl;
-              const labels = {
-                conservative: t.boostCenter.profileConservative,
-                balanced: t.boostCenter.profileBalanced,
-                advanced: t.boostCenter.profileAdvanced,
-              };
-              return (
-                <button
-                  key={lvl}
-                  onClick={() => setSelectedLevel(lvl)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30 border border-purple-400/40'
-                      : 'bg-[#151926] text-slate-400 hover:text-slate-200 hover:bg-[#1a2030] border border-slate-800'
-                  }`}
-                >
-                  {labels[lvl]}
-                </button>
-              );
-            }
-          )}
+      {/* Baseline "Perfil Atual" Safety Card */}
+      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 p-4 rounded-xl bg-[#0e1320] border border-cyan-500/30">
+        <div className="flex items-start gap-3">
+          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 shrink-0 mt-0.5">
+            <BookmarkCheck className="w-4 h-4" />
+          </div>
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-white">Perfil Atual (Suas Configurações Originais)</span>
+              {baselineProfile ? (
+                <span className="text-[10px] font-mono text-cyan-300 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/25">
+                  Salvo em {baselineProfile.capturedAt}
+                </span>
+              ) : (
+                <span className="text-[10px] font-mono text-slate-400 bg-slate-800/80 px-2 py-0.5 rounded">
+                  Aguardando leitura do sistema
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {baselineProfile
+                ? `Registrado com ${baselineProfile.appliedTweakIds.length} ajuste(s) ativo(s) antes das mudanças. Atualmente há ${activeCount} ativo(s).`
+                : 'Salve a configuração atual do seu Windows antes de testar os perfis Conservador, Equilibrado ou Avançado.'}
+            </p>
+          </div>
         </div>
 
-        {/* Search & Category Filter */}
-        <div className="flex items-center gap-3 w-full lg:w-auto">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onCaptureBaseline && (
+            <button
+              type="button"
+              onClick={onCaptureBaseline}
+              className="px-3 py-1.5 rounded-lg bg-[#151b2c] hover:bg-[#1c243a] border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <BookmarkCheck className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Salvar Estado Atual</span>
+            </button>
+          )}
+          {onRestoreBaseline && (
+            <button
+              type="button"
+              onClick={onRestoreBaseline}
+              disabled={!baselineProfile}
+              className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 disabled:opacity-40 disabled:cursor-not-allowed border border-cyan-400/40 text-cyan-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Voltar ao Perfil Atual</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Profile Selector & Filter Bar */}
+      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 p-3.5 rounded-xl bg-[#0f121b] border border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-slate-400 font-semibold mr-1">{t.boostCenter.profileLabel}</span>
+          {(['conservative', 'balanced', 'advanced'] as OptimizationLevel[]).map((lvl) => {
+            const isActive = selectedLevel === lvl;
+            return (
+              <button
+                key={lvl}
+                onClick={() => setSelectedLevel(lvl)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30 border border-purple-400/40'
+                    : 'bg-[#151926] text-slate-400 hover:text-slate-200 hover:bg-[#1a2030] border border-slate-800'
+                }`}
+              >
+                {profileLabelsPt[lvl]}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2.5 w-full lg:w-auto">
           <input
             type="text"
             placeholder={t.common.searchPlaceholder}
@@ -175,11 +243,13 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
         </div>
       </div>
 
-      {/* Tweaks Cards Grid */}
+      {/* Tweaks Cards Grid (Clean — single concise explanation, zero duplication) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filteredTweaks.map((tweak) => {
           const isRiskHigh = tweak.risk === 'Alto';
           const isRiskMed = tweak.risk === 'Médio';
+          const displayTitle = plainTweakText[tweak.id]?.title || tweak.name;
+          const displaySummary = plainTweakText[tweak.id]?.explanation || tweak.description;
 
           return (
             <div
@@ -199,13 +269,13 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded ${
                         isRiskHigh
-                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                          ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
                           : isRiskMed
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                       }`}
                     >
-                      {t.common.risk}: {isRiskHigh ? t.common.riskHigh : isRiskMed ? t.common.riskMedium : t.common.riskLow}
+                      {isRiskHigh ? t.common.riskHigh : isRiskMed ? t.common.riskMedium : t.common.riskLow}
                     </span>
 
                     {tweak.isApplied && (
@@ -216,43 +286,40 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
                   </div>
                 </div>
 
-                <h3 className="text-sm font-bold text-white leading-snug">
-                  {plainTweakText[tweak.id]?.title || tweak.name}
-                </h3>
+                <h3 className="text-sm font-bold text-white leading-snug">{displayTitle}</h3>
 
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {plainTweakText[tweak.id]?.explanation || tweak.description}
-                </p>
+                <p className="text-xs text-slate-400 leading-relaxed">{displaySummary}</p>
 
-                <div className="p-2.5 rounded-lg bg-[#0a0c13] border border-slate-800/80 text-xs">
-                  <span className="text-emerald-400 font-semibold block text-[10px] uppercase tracking-wider mb-0.5">
-                    {t.boostCenter.expectedBenefit}
-                  </span>
-                  <span className="text-slate-300 text-[11px]">
-                    {plainTweakText[tweak.id]?.explanation || tweak.expectedBenefit}
+                <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
+                  <span>
+                    Windows: <strong className="text-slate-200">{tweak.registryState || 'Não verificado'}</strong>
                   </span>
                 </div>
-                <div className="text-[10px] text-slate-300">Situação no Windows: <strong>{tweak.registryState || 'Ainda não verificado'}</strong></div>
-                {tweak.registryDiagnostic && <p className="text-[10px] text-amber-300/90">{tweak.registryDiagnostic}</p>}
-                <details className="text-[10px] text-slate-500"><summary className="cursor-pointer hover:text-purple-300">Ver detalhes técnicos</summary>
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono pt-2">
-                  <div className="p-2 rounded bg-[#090b11] border border-slate-900">
-                    <span className="text-slate-500 block text-[9px] uppercase font-sans">
-                      {t.boostCenter.currentConfig}
-                    </span>
-                    <span className="text-slate-400 truncate block" title={tweak.currentValue}>
-                      {tweak.currentValue}
-                    </span>
+
+                {tweak.registryDiagnostic && (
+                  <p className="text-[10px] text-amber-300/90">{tweak.registryDiagnostic}</p>
+                )}
+
+                <details className="text-[10px] text-slate-500">
+                  <summary className="cursor-pointer hover:text-purple-300">Ver detalhes técnicos</summary>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono pt-2">
+                    <div className="p-2 rounded bg-[#090b11] border border-slate-900">
+                      <span className="text-slate-500 block text-[9px] uppercase font-sans">
+                        {t.boostCenter.currentConfig}
+                      </span>
+                      <span className="text-slate-400 truncate block" title={tweak.currentValue}>
+                        {tweak.currentValue}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded bg-[#090b11] border border-purple-950/40">
+                      <span className="text-purple-400 block text-[9px] uppercase font-sans">
+                        {t.boostCenter.recommendedConfig}
+                      </span>
+                      <span className="text-purple-300 truncate block" title={tweak.recommendedValue}>
+                        {tweak.recommendedValue}
+                      </span>
+                    </div>
                   </div>
-                  <div className="p-2 rounded bg-[#090b11] border border-purple-950/40">
-                    <span className="text-purple-400 block text-[9px] uppercase font-sans">
-                      {t.boostCenter.recommendedConfig}
-                    </span>
-                    <span className="text-purple-300 truncate block" title={tweak.recommendedValue}>
-                      {tweak.recommendedValue}
-                    </span>
-                  </div>
-                </div>
                 </details>
               </div>
 
@@ -266,7 +333,11 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
                     <button
                       onClick={() => onToggleTweak(tweak.id)}
                       disabled={tweak.canRestore !== true}
-                      title={tweak.canRestore ? 'Restaurar estado original autenticado' : 'Sem histórico confiável pendente para restaurar'}
+                      title={
+                        tweak.canRestore
+                          ? 'Restaurar estado original'
+                          : 'Sem histórico pendente para restaurar'
+                      }
                       className="px-3 py-1.5 rounded-lg bg-[#161a29] disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#1f243a] border border-slate-700 text-slate-300 text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
                     >
                       <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
@@ -276,7 +347,11 @@ export const BoostCenterView: React.FC<BoostCenterViewProps> = ({
                     <button
                       onClick={() => onToggleTweak(tweak.id)}
                       disabled={tweak.canApply !== true}
-                      title={tweak.canApply ? 'Aplicar após leitura confirmada do padrão/inativo' : 'Bloqueado até leitura confirmada do Registro'}
+                      title={
+                        tweak.canApply
+                          ? 'Aplicar ajuste no Windows'
+                          : 'Aguardando leitura confirmada do Registro pelo agente'
+                      }
                       className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r disabled:opacity-40 disabled:cursor-not-allowed from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold transition-all cursor-pointer border border-purple-400/40 shadow-sm flex items-center gap-1.5"
                     >
                       <Zap className="w-3.5 h-3.5 fill-current" />

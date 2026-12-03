@@ -207,23 +207,47 @@ public class NetworkDiagnosticsService
     /// </summary>
     public async Task<NetworkDiagnosticsReport> RunRealDiagnosticsAsync(CancellationToken cancellationToken = default)
     {
-        // Probe independent endpoints concurrently. The previous sequential implementation
-        // could exceed the native agent's 15-second request deadline when several hosts timed out.
+        // Probe independent endpoints and multiple DNS hosts concurrently.
         var targetTask = Task.WhenAll(
             DefaultVerifiedEndpoints.Select(endpoint => ProbeEndpointAsync(endpoint, cancellationToken))
         );
-        var dnsTask = MeasureDnsResolutionAsync("steampowered.com", cancellationToken);
+        var dnsHosts = new[] { "cloudflare.com", "google.com", "steampowered.com" };
+        var dnsTasks = Task.WhenAll(
+            dnsHosts.Select(async host =>
+            {
+                var probe = await MeasureDnsResolutionAsync(host, cancellationToken);
+                return (Host: host, Probe: probe);
+            })
+        );
 
-        await Task.WhenAll(targetTask, dnsTask);
+        await Task.WhenAll(targetTask, dnsTasks);
         cancellationToken.ThrowIfCancellationRequested();
 
         var targetResults = await targetTask;
-        var dnsProbe = await dnsTask;
+        var dnsResults = await dnsTasks;
+
+        var successfulDns = dnsResults.Where(d => d.Probe.LatencyMs.HasValue).ToList();
+        double? avgDnsMs = successfulDns.Count > 0
+            ? Math.Round(successfulDns.Average(d => d.Probe.LatencyMs!.Value), 1)
+            : null;
+        DnsResolutionState primaryDnsState = successfulDns.Count > 0
+            ? (avgDnsMs < 2.0 ? DnsResolutionState.CacheHit : DnsResolutionState.Resolved)
+            : dnsResults[0].Probe.State;
+
+        var dnsCheckList = dnsResults
+            .Select(d => new DnsQueryResult(
+                Hostname: d.Host,
+                Status: d.Probe.State.ToString(),
+                ResolutionMs: d.Probe.LatencyMs.HasValue ? (long)Math.Round(d.Probe.LatencyMs.Value) : -1L
+            ))
+            .ToList();
+
         var report = BuildAggregateReportFromTargets(
             "Multi-Target (Cloudflare / Google / Quad9 / OpenDNS)",
             targetResults,
-            dnsProbe.LatencyMs,
-            dnsProbe.State
+            avgDnsMs,
+            primaryDnsState,
+            dnsCheckList
         );
 
         RecordHistoryEntry($"[{DateTime.UtcNow:HH:mm:ss} UTC] {report.DiagnosticSummary}");
@@ -239,12 +263,36 @@ public class NetworkDiagnosticsService
         var icmpSamples = new List<double>();
 
         using var endpointCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        endpointCts.CancelAfter(TimeSpan.FromSeconds(5));
+        endpointCts.CancelAfter(TimeSpan.FromSeconds(8));
         CancellationToken probeCt = endpointCts.Token;
 
-        // Run TCP handshake in parallel with the three ICMP samples to keep the
-        // total request comfortably below the local agent's timeout.
-        var tcpTask = ProbeTcpEndpointAsync(endpoint.IpAddress, endpoint.TcpPort, 1500, probeCt);
+        // Run two TCP handshake samples concurrently with three ICMP probes so cold-route
+        // spikes are smoothed while staying well below the local agent timeout.
+        var tcpTask = Task.Run(async () =>
+        {
+            var tcpSamples = new List<double>(2);
+            TcpConnectionProbeState lastState = TcpConnectionProbeState.Timeout;
+
+            for (int i = 0; i < 2; i++)
+            {
+                if (probeCt.IsCancellationRequested) break;
+                var sample = await ProbeTcpEndpointAsync(endpoint.IpAddress, endpoint.TcpPort, 2000, probeCt);
+                if (sample.State == TcpConnectionProbeState.Connected && sample.LatencyMs.HasValue)
+                {
+                    tcpSamples.Add(sample.LatencyMs.Value);
+                }
+                else
+                {
+                    lastState = sample.State;
+                }
+            }
+
+            if (tcpSamples.Count > 0)
+            {
+                return ((double?)Math.Round(tcpSamples.Average(), 1), TcpConnectionProbeState.Connected);
+            }
+            return ((double?)null, lastState);
+        }, probeCt);
 
         using (var ping = new Ping())
         {
@@ -253,7 +301,7 @@ public class NetworkDiagnosticsService
                 if (probeCt.IsCancellationRequested) break;
                 try
                 {
-                    var reply = await ping.SendPingAsync(endpoint.IpAddress, 1100);
+                    var reply = await ping.SendPingAsync(endpoint.IpAddress, 1400);
                     if (reply.Status == IPStatus.Success)
                     {
                         icmpSamples.Add(reply.RoundtripTime);
@@ -442,58 +490,81 @@ public class NetworkDiagnosticsService
     /// </summary>
     public async Task<ExternalThroughputResult> MeasureExternalThroughputAsync(CancellationToken cancellationToken = default)
     {
-        const string sourceUrl = "https://speed.cloudflare.com/__down?bytes=2000000";
-        try
+        string[] candidateUrls =
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
-            req.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            "https://speed.cloudflare.com/__down?bytes=5000000",
+            "https://speed.cloudflare.com/__down?bytes=2000000"
+        };
 
-            var sw = Stopwatch.StartNew();
-            using var response = await SharedHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                string err = $"HTTP {(int)response.StatusCode} ({response.ReasonPhrase})";
-                RecordHistoryEntry($"[{DateTime.UtcNow:HH:mm:ss} UTC] Throughput externo falhou: {err}");
-                return new ExternalThroughputResult(false, null, 0, 0, sourceUrl, err);
-            }
+        string lastUrl = candidateUrls[0];
+        string lastError = "Origem externa inacessível neste ambiente.";
 
-            byte[] payload = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-            sw.Stop();
-
-            long bytes = payload.LongLength;
-            long durationMs = Math.Max(1L, sw.ElapsedMilliseconds);
-            double seconds = sw.Elapsed.TotalSeconds;
-
-            if (bytes <= 0 || seconds <= 0)
-            {
-                return new ExternalThroughputResult(false, null, 0, durationMs, sourceUrl, "Transferência vazia ou tempo inválido.");
-            }
-
-            double mbps = Math.Round((bytes * 8.0) / (seconds * 1_000_000.0), 1);
-            RecordHistoryEntry($"[{DateTime.UtcNow:HH:mm:ss} UTC] Throughput externo medido: {mbps:F1} Mbps ({bytes / 1024} KB em {durationMs} ms)");
-
-            return new ExternalThroughputResult(
-                Available: true,
-                DownloadMbps: mbps,
-                BytesTransferred: bytes,
-                DurationMs: durationMs,
-                SourceUrl: sourceUrl,
-                ErrorReason: null
-            );
-        }
-        catch (Exception ex)
+        foreach (string sourceUrl in candidateUrls)
         {
-            string msg = $"Origem externa inacessível neste ambiente: {ex.Message}";
-            RecordHistoryEntry($"[{DateTime.UtcNow:HH:mm:ss} UTC] Throughput externo indisponível: {ex.Message}");
-            return new ExternalThroughputResult(false, null, 0, 0, sourceUrl, msg);
+            lastUrl = sourceUrl;
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, sourceUrl);
+                req.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+
+                // Resolve DNS + TCP + TLS headers BEFORE starting the transfer stopwatch so handshake latency does not under-report Mbps.
+                using var response = await SharedHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    lastError = $"HTTP {(int)response.StatusCode} ({response.ReasonPhrase})";
+                    continue;
+                }
+
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                byte[] buffer = new byte[64 * 1024];
+                long bytes = 0;
+
+                var sw = Stopwatch.StartNew();
+                while (true)
+                {
+                    int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken);
+                    if (read <= 0) break;
+                    bytes += read;
+                }
+                sw.Stop();
+
+                long durationMs = Math.Max(1L, sw.ElapsedMilliseconds);
+                double seconds = sw.Elapsed.TotalSeconds;
+
+                if (bytes <= 0 || seconds <= 0)
+                {
+                    lastError = "Transferência vazia ou tempo inválido.";
+                    continue;
+                }
+
+                double mbps = Math.Round((bytes * 8.0) / (seconds * 1_000_000.0), 1);
+                RecordHistoryEntry($"[{DateTime.UtcNow:HH:mm:ss} UTC] Throughput externo medido: {mbps:F1} Mbps ({bytes / 1024} KB em {durationMs} ms)");
+
+                return new ExternalThroughputResult(
+                    Available: true,
+                    DownloadMbps: mbps,
+                    BytesTransferred: bytes,
+                    DurationMs: durationMs,
+                    SourceUrl: sourceUrl,
+                    ErrorReason: null
+                );
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                lastError = $"Origem externa inacessível neste ambiente: {ex.Message}";
+            }
         }
+
+        RecordHistoryEntry($"[{DateTime.UtcNow:HH:mm:ss} UTC] Throughput externo indisponível: {lastError}");
+        return new ExternalThroughputResult(false, null, 0, 0, lastUrl, lastError);
     }
 
     public static NetworkDiagnosticsReport BuildAggregateReportFromTargets(
         string summaryLabel,
         IReadOnlyList<NetworkTargetProbeResult> targetResults,
         double? dnsLatencyMs,
-        DnsResolutionState dnsState)
+        DnsResolutionState dnsState,
+        IReadOnlyList<DnsQueryResult>? extraDnsChecks = null)
     {
         if (targetResults == null || targetResults.Count == 0)
         {
@@ -594,14 +665,16 @@ public class NetworkDiagnosticsService
             Note: t.StatusDescription
         )).ToList();
 
-        var uiDns = new List<DnsQueryResult>
-        {
-            new(
-                Hostname: "steampowered.com",
-                Status: dnsState.ToString(),
-                ResolutionMs: dnsLatencyMs.HasValue ? (long)Math.Round(dnsLatencyMs.Value) : -1L
-            )
-        };
+        var uiDns = extraDnsChecks != null && extraDnsChecks.Count > 0
+            ? extraDnsChecks.ToList()
+            : new List<DnsQueryResult>
+            {
+                new(
+                    Hostname: "steampowered.com",
+                    Status: dnsState.ToString(),
+                    ResolutionMs: dnsLatencyMs.HasValue ? (long)Math.Round(dnsLatencyMs.Value) : -1L
+                )
+            };
 
         string icmpSummaryStr = overallIcmpLossPercent.HasValue
             ? $"Perda ICMP: {overallIcmpLossPercent.Value:F1}% ({overallIcmpStatus})"

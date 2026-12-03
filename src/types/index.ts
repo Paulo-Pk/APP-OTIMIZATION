@@ -283,9 +283,41 @@ export interface DriverInfo {
   installedVersion: string;
   releaseDate: string;
   vendor: string;
-  status: 'Atualizado' | 'Atualização Recomendada' | 'Desatualizado' | 'Verificado via WMI';
+  status: 'Atualizado' | 'Atualização Recomendada' | 'Desatualizado' | 'Verificado via WMI' | 'Inventariado via WMI';
   signatureStatus?: string;
   officialUrl: string;
+  latestOfficialVersion?: string;
+  updateAvailable?: boolean;
+  updateSource?: string;
+  updateTitle?: string;
+  deviceInstanceId?: string;
+}
+
+export interface PeripheralDeviceEntry {
+  name: string;
+  manufacturer: string;
+  connectionType: string;
+  status: string;
+}
+
+export interface DisplayMonitorEntry {
+  deviceName: string;
+  monitorModel: string;
+  adapterName: string;
+  manufacturer: string;
+  width: number;
+  height: number;
+  refreshRateHz: number;
+  bitsPerPel: number;
+  isPrimary: boolean;
+  resolution: string;
+}
+
+export interface PeripheralInventory {
+  available: boolean;
+  keyboards: PeripheralDeviceEntry[];
+  mice: PeripheralDeviceEntry[];
+  monitors: DisplayMonitorEntry[];
 }
 
 export interface SoftwareApp {

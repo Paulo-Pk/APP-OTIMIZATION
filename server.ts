@@ -595,10 +595,9 @@ async function startServer() {
   app.get('/api/network/external-throughput', async (_req: Request, res: Response) => {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const start = performance.now();
+      const timeout = setTimeout(() => controller.abort(), 12000);
 
-      const response = await fetch('https://speed.cloudflare.com/__down?bytes=2000000', {
+      const response = await fetch('https://speed.cloudflare.com/__down?bytes=4000000', {
         signal: controller.signal,
         headers: { 'Cache-Control': 'no-cache' },
       });
@@ -613,9 +612,11 @@ async function startServer() {
         });
       }
 
+      // Measure transfer body duration after headers arrive so DNS/TLS handshake doesn't skew Mbps
+      const start = performance.now();
       const arrayBuf = await response.arrayBuffer();
-      clearTimeout(timeout);
       const elapsedSeconds = (performance.now() - start) / 1000;
+      clearTimeout(timeout);
 
       if (elapsedSeconds <= 0 || arrayBuf.byteLength === 0) {
         return res.json({
@@ -733,7 +734,7 @@ PERGUNTA DO USUÁRIO:
 ${userQuestion || 'Analise o estado atual do sistema e recomende ações seguras.'}`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
           systemInstruction: systemPrompt,

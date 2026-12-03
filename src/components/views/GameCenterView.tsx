@@ -127,9 +127,18 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
     await loadGameModeStatus();
   };
 
+  const availablePlatforms = Array.from(
+    new Set(games.map((g) => g.platform).filter(Boolean))
+  );
+
+  const effectivePlatformFilter =
+    activePlatformFilter === 'all' || availablePlatforms.includes(activePlatformFilter as GameProfile['platform'])
+      ? activePlatformFilter
+      : 'all';
+
   const filteredGames = games.filter((g) => {
-    if (activePlatformFilter === 'all') return true;
-    return g.platform.toLowerCase() === activePlatformFilter.toLowerCase();
+    if (effectivePlatformFilter === 'all') return true;
+    return g.platform.toLowerCase() === effectivePlatformFilter.toLowerCase();
   });
 
   const isGameModeActive = Boolean(read(gameModeSession, 'isActive'));
@@ -148,8 +157,8 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
           </p>
         </div>
 
-        <div className="max-w-xs text-right text-[11px] leading-relaxed text-slate-400">
-          Jogos principais são detectados filtrando DLCs, redistributables e ferramentas. Nenhuma promessa de FPS sem medição real.
+        <div className="text-right text-[11px] leading-relaxed text-slate-400">
+          {games.length} jogo(s) na biblioteca
         </div>
       </div>
 
@@ -187,20 +196,8 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3 rounded-xl bg-[#0f121b] border border-slate-800">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-slate-400 font-semibold mr-1">{t.gameCenter.platformLabel}</span>
-              {[
-                'all',
-                'Steam',
-                'Epic Games',
-                'Riot Games',
-                'Battle.net',
-                'Rockstar Games',
-                'Xbox / Microsoft Store',
-                'GOG',
-                'Ubisoft Connect',
-                'EA app',
-                'Manual',
-              ].map((platform) => {
-                const isActive = activePlatformFilter === platform;
+              {['all', ...availablePlatforms].map((platform) => {
+                const isActive = effectivePlatformFilter === platform;
                 return (
                   <button
                     key={platform}
@@ -328,7 +325,7 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
                     </div>
                   )}
 
-                  <div className="pt-2 border-t border-slate-800/60 space-y-2">
+                  <div className="pt-2 border-t border-slate-800/60">
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => onOpenProfileModal(game)}
@@ -349,9 +346,6 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
                         </button>
                       )}
                     </div>
-                    <p className="text-[10px] leading-relaxed text-slate-500">
-                      Para medir FPS real, abra “Desempenho & FPS” e selecione o processo do jogo em execução.
-                    </p>
                   </div>
                 </div>
               </div>

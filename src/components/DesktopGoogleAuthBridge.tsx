@@ -37,13 +37,12 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
       setMessage('Enviando confirmação segura para o PC Control Ultimate instalado...');
 
       const safePort = Number.isInteger(agentPort) && agentPort >= 1024 && agentPort <= 65535 ? agentPort : 52194;
-      const isSameOriginLoopback =
+      const isLocalhostOrigin =
         typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
-        Number(window.location.port || (window.location.protocol === 'https:' ? '443' : '80')) === safePort;
-      const callbackUrl = isSameOriginLoopback
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      const callbackUrl = isLocalhostOrigin
         ? `${window.location.origin}/api/auth/google/complete`
-        : `http://127.0.0.1:${safePort}/api/auth/google/complete`;
+        : `http://localhost:${safePort}/api/auth/google/complete`;
 
       const response = await fetch(callbackUrl, {
         method: 'POST',
@@ -107,7 +106,7 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
         <div className="p-4 rounded-xl bg-[#0a0c13] border border-slate-800 space-y-2 text-xs leading-relaxed text-slate-300">
           <div className="flex items-center gap-2 font-bold text-purple-300">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Retorno automático criptografado via Loopback (127.0.0.1)</span>
+            <span>Retorno automático seguro via localhost</span>
           </div>
           <p>{message}</p>
           {signedEmail && (

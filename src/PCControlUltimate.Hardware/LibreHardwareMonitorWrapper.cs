@@ -703,45 +703,101 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
         _lastWmiCpuTempProbeUtc = DateTime.UtcNow;
         float? bestTempC = null;
 
-        // Fallback 1: ACPI Thermal Zone via root\WMI (tenths of Kelvin)
+        void ConsiderCelsius(float celsius)
+        {
+            if (celsius is >= 15f and <= 115f && (!bestTempC.HasValue || celsius > bestTempC.Value))
+            {
+                bestTempC = (float)Math.Round(celsius, 1);
+            }
+        }
+
+        // Fallback 1 (Zero-Admin): Windows Formatted Thermal Zone Information (HighPrecisionTemperature in 0.1K & Temperature in K)
         try
         {
-            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            using var searcher = new ManagementObjectSearcher(
+                @"root\CIMV2",
+                "SELECT Name, HighPrecisionTemperature, Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
             using var collection = searcher.Get();
             foreach (ManagementBaseObject obj in collection)
             {
-                if (obj["CurrentTemperature"] != null &&
-                    float.TryParse(obj["CurrentTemperature"].ToString(), out float rawTenthsKelvin) &&
-                    rawTenthsKelvin > 0f)
+                if (obj["HighPrecisionTemperature"] != null &&
+                    float.TryParse(obj["HighPrecisionTemperature"].ToString(), out float hpTenthsKelvin) &&
+                    hpTenthsKelvin > 2500f)
                 {
-                    float celsius = (rawTenthsKelvin / 10f) - 273.15f;
-                    if (celsius is >= 15f and <= 115f && (!bestTempC.HasValue || celsius > bestTempC.Value))
-                    {
-                        bestTempC = (float)Math.Round(celsius, 1);
-                    }
+                    ConsiderCelsius((hpTenthsKelvin / 10f) - 273.15f);
+                }
+                else if (obj["Temperature"] != null &&
+                         float.TryParse(obj["Temperature"].ToString(), out float rawKelvin) &&
+                         rawKelvin > 250f)
+                {
+                    ConsiderCelsius(rawKelvin - 273.15f);
                 }
             }
         }
         catch { }
 
-        // Fallback 2: Windows Performance Counter Thermal Zone Information (Kelvin)
+        // Fallback 2 (Zero-Admin): Raw Thermal Zone Counters when Formatted counter is unavailable
         if (!bestTempC.HasValue)
         {
             try
             {
-                using var searcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
+                using var searcher = new ManagementObjectSearcher(
+                    @"root\CIMV2",
+                    "SELECT HighPrecisionTemperature, Temperature FROM Win32_PerfRawData_Counters_ThermalZoneInformation");
                 using var collection = searcher.Get();
                 foreach (ManagementBaseObject obj in collection)
                 {
-                    if (obj["Temperature"] != null &&
-                        float.TryParse(obj["Temperature"].ToString(), out float rawKelvin) &&
-                        rawKelvin > 0f)
+                    if (obj["HighPrecisionTemperature"] != null &&
+                        float.TryParse(obj["HighPrecisionTemperature"].ToString(), out float hpTenthsKelvin) &&
+                        hpTenthsKelvin > 2500f)
                     {
-                        float celsius = rawKelvin - 273.15f;
-                        if (celsius is >= 15f and <= 115f && (!bestTempC.HasValue || celsius > bestTempC.Value))
-                        {
-                            bestTempC = (float)Math.Round(celsius, 1);
-                        }
+                        ConsiderCelsius((hpTenthsKelvin / 10f) - 273.15f);
+                    }
+                    else if (obj["Temperature"] != null &&
+                             float.TryParse(obj["Temperature"].ToString(), out float rawKelvin) &&
+                             rawKelvin > 250f)
+                    {
+                        ConsiderCelsius(rawKelvin - 273.15f);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Fallback 3 (Admin): ACPI Thermal Zone via root\WMI (tenths of Kelvin)
+        if (!bestTempC.HasValue)
+        {
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+                using var collection = searcher.Get();
+                foreach (ManagementBaseObject obj in collection)
+                {
+                    if (obj["CurrentTemperature"] != null &&
+                        float.TryParse(obj["CurrentTemperature"].ToString(), out float rawTenthsKelvin) &&
+                        rawTenthsKelvin > 2500f)
+                    {
+                        ConsiderCelsius((rawTenthsKelvin / 10f) - 273.15f);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Fallback 4 (Zero-Admin): SMBIOS/WMI Win32_TemperatureProbe (tenths of °C)
+        if (!bestTempC.HasValue)
+        {
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT CurrentReading FROM Win32_TemperatureProbe WHERE CurrentReading IS NOT NULL");
+                using var collection = searcher.Get();
+                foreach (ManagementBaseObject obj in collection)
+                {
+                    if (obj["CurrentReading"] != null &&
+                        float.TryParse(obj["CurrentReading"].ToString(), out float tenthsC) &&
+                        tenthsC > 150f)
+                    {
+                        ConsiderCelsius(tenthsC / 10f);
                     }
                 }
             }

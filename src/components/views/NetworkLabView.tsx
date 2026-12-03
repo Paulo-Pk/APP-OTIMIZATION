@@ -6,7 +6,6 @@ import {
   Server,
   Activity,
   AlertCircle,
-  ShieldCheck,
   RefreshCw,
   AlertTriangle,
 } from 'lucide-react';
@@ -20,8 +19,12 @@ interface TargetMeasurement {
   host: string;
   protocol?: string;
   pingMs: number | null;
+  icmpMs: number | null;
+  icmpStatus?: string;
+  packetLossPercent: number | null;
   jitterMs: number | null;
   tcpFailurePercent: number;
+  tcpState?: string;
   samples: number[];
   isSuccess: boolean;
 }
@@ -32,6 +35,18 @@ interface DnsMeasurement {
   resolveTimeMs: number | null;
   status: string;
   isSuccess: boolean;
+}
+
+function translateStatus(raw?: string): string {
+  if (!raw) return 'OK';
+  const lower = raw.toLowerCase();
+  if (lower.includes('success') || lower === 'ok' || lower.includes('connected') || lower.includes('resolved')) return 'OK';
+  if (lower.includes('cache')) return 'Cache local';
+  if (lower.includes('filtered') || lower.includes('blocked')) return 'ICMP Filtrado';
+  if (lower.includes('timedout') || lower.includes('timeout')) return 'Timeout';
+  if (lower.includes('refused')) return 'Recusado';
+  if (lower.includes('fail') || lower.includes('error') || lower.includes('unreachable')) return 'Sem resposta';
+  return raw;
 }
 
 export const NetworkLabView: React.FC = () => {
@@ -67,8 +82,7 @@ export const NetworkLabView: React.FC = () => {
       const isAgentConnected = nativeBridge.getStatus().isConnected;
 
       if (isAgentConnected) {
-        // STAGE 1 & 2: Native Windows Agent ICMP / TCP / DNS
-        setProgressStage('Etapa 1/2: Medindo latência ICMP, handshakes TCP e DNS do Windows...');
+        setProgressStage('Etapa 1/2: Medindo ping ICMP, conexão TCP e resolução DNS...');
         let report: any = null;
         try {
           report = await nativeBridge.runRealNetworkDiagnostics();
@@ -79,21 +93,32 @@ export const NetworkLabView: React.FC = () => {
         if (report) {
           const rawTargets = read(report, 'targetResults');
           const mappedTargets: TargetMeasurement[] = (Array.isArray(rawTargets) ? rawTargets : []).map((item: any, index: number) => {
-            const tcpLatency = read(item, 'tcpHandshakeMs');
+            const rawTcp = read(item, 'tcpHandshakeMs');
+            const rawIcmp = read(item, 'icmpLatencyMs');
+            const rawLoss = read(item, 'icmpPacketLossPercent');
             const connected = Boolean(read(item, 'isTcpConnected'));
+            const tcpMs = typeof rawTcp === 'number' && Number.isFinite(rawTcp) && rawTcp >= 0 ? Math.round(rawTcp) : null;
+            const icmpMs = typeof rawIcmp === 'number' && Number.isFinite(rawIcmp) && rawIcmp >= 0 ? Math.round(rawIcmp) : null;
             const targetName = String(read(item, 'targetName') || `Destino ${index + 1}`);
             const host = String(read(item, 'hostOrIp') || 'N/D');
+            const icmpStatus = translateStatus(String(read(item, 'icmpStatus') || ''));
+            const tcpState = translateStatus(String(read(item, 'tcpState') || (connected ? 'OK' : 'Timeout')));
+            const effectiveMs = tcpMs ?? icmpMs;
             return {
               id: `${index}-${host}`,
               server: targetName,
-              location: 'Endpoint público de referência',
+              location: String(read(item, 'statusDescription') || 'Endpoint público de referência'),
               host,
-              protocol: 'TCP',
-              pingMs: typeof tcpLatency === 'number' ? tcpLatency : null,
+              protocol: tcpMs !== null ? 'TCP/ICMP' : 'ICMP',
+              pingMs: effectiveMs,
+              icmpMs,
+              icmpStatus,
+              packetLossPercent: typeof rawLoss === 'number' && Number.isFinite(rawLoss) ? Math.round(rawLoss) : null,
               jitterMs: null,
               tcpFailurePercent: connected ? 0 : 100,
+              tcpState,
               samples: [],
-              isSuccess: connected && typeof tcpLatency === 'number',
+              isSuccess: (connected && tcpMs !== null) || icmpMs !== null,
             };
           });
           setTargetResults(mappedTargets);
@@ -101,29 +126,33 @@ export const NetworkLabView: React.FC = () => {
           const icmpLatency = read(report, 'averageIcmpLatencyMs');
           const tcpLatency = read(report, 'averageTcpHandshakeMs');
           const jitter = read(report, 'jitterMs');
-          setLocalPingMs(typeof icmpLatency === 'number' ? Math.round(icmpLatency) : null);
-          setAvgExternalPing(typeof tcpLatency === 'number' ? Math.round(tcpLatency) : null);
-          setAvgExternalJitter(typeof jitter === 'number' ? Number(jitter.toFixed(1)) : null);
+          setLocalPingMs(typeof icmpLatency === 'number' && icmpLatency >= 0 ? Math.round(icmpLatency) : null);
+          setAvgExternalPing(typeof tcpLatency === 'number' && tcpLatency >= 0 ? Math.round(tcpLatency) : null);
+          setAvgExternalJitter(typeof jitter === 'number' && jitter >= 0 ? Number(jitter.toFixed(1)) : null);
 
           const rawDns = read(report, 'dnsChecks');
           const mappedDns: DnsMeasurement[] = (Array.isArray(rawDns) ? rawDns : []).map((item: any) => {
             const resolution = read(item, 'resolutionMs');
+            const hostLabel = String(read(item, 'hostname') || read(item, 'domain') || 'DNS do Windows');
+            const statusText = translateStatus(String(read(item, 'status') || read(report, 'dnsState') || 'OK'));
+            const validMs = typeof resolution === 'number' && Number.isFinite(resolution) && resolution >= 0;
             return {
-              provider: String(read(item, 'domain') || 'DNS do Windows'),
-              dnsIp: 'Servidor configurado no sistema',
-              resolveTimeMs: typeof resolution === 'number' && resolution >= 0 ? resolution : null,
-              status: String(read(item, 'status') || read(report, 'dnsState') || 'OK'),
-              isSuccess: typeof resolution === 'number' && resolution >= 0,
+              provider: hostLabel,
+              dnsIp: statusText,
+              resolveTimeMs: validMs ? Math.round(resolution) : null,
+              status: statusText,
+              isSuccess: validMs,
             };
           });
           if (mappedDns.length === 0) {
             const dnsLatency = read(report, 'dnsResolutionMs');
+            const validMs = typeof dnsLatency === 'number' && Number.isFinite(dnsLatency) && dnsLatency >= 0;
             mappedDns.push({
               provider: 'DNS do Windows',
-              dnsIp: 'Servidor configurado no sistema',
-              resolveTimeMs: typeof dnsLatency === 'number' && dnsLatency >= 0 ? dnsLatency : null,
-              status: String(read(report, 'dnsState') || 'Não informado'),
-              isSuccess: typeof dnsLatency === 'number' && dnsLatency >= 0,
+              dnsIp: translateStatus(String(read(report, 'dnsState') || 'OK')),
+              resolveTimeMs: validMs ? Math.round(dnsLatency) : null,
+              status: translateStatus(String(read(report, 'dnsState') || 'Não informado')),
+              isSuccess: validMs,
             });
           }
           setDnsResults(mappedDns);
@@ -131,12 +160,11 @@ export const NetworkLabView: React.FC = () => {
           warnings.push('O teste de latência/DNS demorou além do limite ou não retornou resposta do agente.');
         }
 
-        // STAGE 2: Independent Throughput test (never invalidates Stage 1 results)
-        setProgressStage('Etapa 2/2: Medindo velocidade de download pela internet...');
+        setProgressStage('Etapa 2/2: Medindo velocidade real de download...');
         try {
           const throughput = await nativeBridge.measureExternalThroughput();
           if (throughput?.available && typeof throughput.downloadMbps === 'number') {
-            setDownloadMbps(throughput.downloadMbps);
+            setDownloadMbps(Number(throughput.downloadMbps.toFixed(1)));
           } else if (throughput?.error) {
             warnings.push(`Velocidade de download indisponível nesta tentativa (${throughput.error}).`);
           }
@@ -150,7 +178,7 @@ export const NetworkLabView: React.FC = () => {
           setPartialWarning(warnings.join(' '));
         }
       } else {
-        // WEB PREVIEW FALLBACK: isolated 3-stage server probes so the module works cleanly in browser preview too
+        // Web preview fallback
         let anySuccess = false;
 
         setProgressStage('Etapa 1/3: Medindo latência TCP de serviços externos...');
@@ -160,7 +188,11 @@ export const NetworkLabView: React.FC = () => {
           });
           if (res.ok) {
             const data = await res.json();
-            const items: TargetMeasurement[] = Array.isArray(data.results) ? data.results : [];
+            const items: TargetMeasurement[] = (Array.isArray(data.results) ? data.results : []).map((i: any) => ({
+              ...i,
+              icmpMs: null,
+              packetLossPercent: null,
+            }));
             setTargetResults(items);
             const okItems = items.filter((i) => i.isSuccess && i.pingMs !== null);
             if (okItems.length > 0) {
@@ -205,7 +237,7 @@ export const NetworkLabView: React.FC = () => {
           if (res.ok) {
             const data = await res.json();
             if (data.available && typeof data.downloadMbps === 'number') {
-              setDownloadMbps(data.downloadMbps);
+              setDownloadMbps(Number(data.downloadMbps.toFixed(1)));
               anySuccess = true;
             } else {
               warnings.push(data.error || 'Teste de download indisponível nesta rede.');
@@ -239,7 +271,7 @@ export const NetworkLabView: React.FC = () => {
           </div>
           <h1 className="text-xl font-black text-white mt-0.5">{t.networkLab.title}</h1>
           <p className="text-xs text-slate-400 mt-1 max-w-xl leading-relaxed">
-            {t.networkLab.description}
+            Medição real de ping ICMP, handshakes TCP, resolução DNS e velocidade de download com etapas isoladas.
           </p>
         </div>
 
@@ -260,14 +292,6 @@ export const NetworkLabView: React.FC = () => {
           <span className="font-semibold">{progressStage}</span>
         </div>
       )}
-
-      {/* Method Distinction Notice */}
-      <div className="p-3.5 rounded-xl bg-[#0e121e] border border-purple-500/20 text-xs flex items-center gap-2.5 text-purple-300">
-        <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0" />
-        <span>
-          Em termos simples: verificamos quanto tempo sites e serviços levam para responder, medimos a velocidade de download e conferimos se os endereços da internet estão sendo localizados normalmente. Cada etapa é isolada para que uma falha pontual não cancele as demais medições.
-        </span>
-      </div>
 
       {partialWarning && (
         <div className="p-3.5 rounded-xl bg-[#221c11] border border-amber-500/50 text-xs text-amber-200 flex items-center justify-between gap-3">
@@ -307,86 +331,73 @@ export const NetworkLabView: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 font-mono tabular-nums">
         <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-1">
           <span className="text-[10px] text-slate-500 uppercase block font-semibold font-sans">
-            Latência ICMP externa
+            Ping ICMP médio
           </span>
           <div className="text-2xl font-black text-cyan-400">
-            {localPingMs !== null
-              ? `${localPingMs} ms`
-              : hasRun
-              ? t.networkLab.measurementUnavailable
-              : '—'}
+            {localPingMs !== null ? `${localPingMs} ms` : hasRun ? 'Filtrado' : '—'}
           </div>
-          <span className="text-[10px] text-slate-400 block font-sans">Tempo de resposta dos destinos que responderam</span>
+          <span className="text-[10px] text-slate-400 block font-sans">Média dos destinos ICMP alcançados</span>
         </div>
 
         <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-1">
           <span className="text-[10px] text-slate-500 uppercase block font-semibold font-sans">
-            Resposta de serviços externos
+            Conexão TCP média
           </span>
           <div className="text-2xl font-black text-emerald-400">
-            {avgExternalPing !== null
-              ? `${avgExternalPing} ms`
-              : hasRun
-              ? t.networkLab.measurementUnavailable
-              : '—'}
+            {avgExternalPing !== null ? `${avgExternalPing} ms` : hasRun ? '—' : '—'}
           </div>
-          <span className="text-[10px] text-slate-400 block font-sans">Média de conexão TCP (não é ping da partida)</span>
+          <span className="text-[10px] text-slate-400 block font-sans">Tempo de handshake TCP externo</span>
         </div>
 
         <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-1">
           <span className="text-[10px] text-slate-500 uppercase block font-semibold font-sans">
-            Variação entre as respostas
+            Jitter (variação)
           </span>
           <div className="text-2xl font-black text-purple-300">
-            {avgExternalJitter !== null
-              ? `±${avgExternalJitter} ms`
-              : hasRun
-              ? t.networkLab.measurementUnavailable
-              : '—'}
+            {avgExternalJitter !== null ? `±${avgExternalJitter} ms` : '—'}
           </div>
           <span className="text-[10px] text-slate-400 block font-sans">{t.networkLab.jitterDesc}</span>
         </div>
 
         <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-1">
           <span className="text-[10px] text-slate-500 uppercase block font-semibold font-sans">
-            Velocidade de download
+            Download real
           </span>
           <div className="text-2xl font-black text-amber-300">
-            {downloadMbps !== null
-              ? `${downloadMbps} Mbps`
-              : hasRun
-              ? t.networkLab.measurementUnavailable
-              : '—'}
+            {downloadMbps !== null ? `${downloadMbps} Mbps` : hasRun ? 'Indisponível' : '—'}
           </div>
-          <span className="text-[10px] text-slate-400 block font-sans">Teste de download pela internet</span>
+          <span className="text-[10px] text-slate-400 block font-sans">Medido após abertura da conexão</span>
         </div>
       </div>
 
+      {/* Latency Comparison Chart */}
       <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-white">Comparativo de latência dos serviços</h2>
-            <p className="text-[11px] text-slate-400">Comparação visual das conexões medidas nesta verificação</p>
+            <h2 className="text-sm font-bold text-white">Comparativo de latência</h2>
+            <p className="text-[11px] text-slate-400">Comparação visual das respostas medidas nesta verificação</p>
           </div>
           <Activity className="w-5 h-5 text-purple-400" />
         </div>
         {targetResults.length === 0 ? (
           <div className="h-20 flex items-center justify-center rounded-lg bg-[#0a0c13] border border-slate-800 text-xs text-slate-500">
-            Execute o teste para preencher este gráfico com medições reais
+            Clique em Iniciar Teste para preencher com medições reais
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {targetResults.map((target) => {
               const valid = target.pingMs !== null && target.isSuccess;
               const max = Math.max(1, ...targetResults.map((item) => item.pingMs || 0));
-              const width = valid ? Math.max(2, (target.pingMs! / max) * 100) : 0;
+              const width = valid ? Math.max(4, (target.pingMs! / max) * 100) : 0;
               return (
-                <div key={target.id} className="grid grid-cols-[minmax(110px,1fr)_3fr_auto] items-center gap-3 text-xs">
+                <div key={target.id} className="grid grid-cols-[minmax(120px,1fr)_3fr_auto] items-center gap-3 text-xs">
                   <span className="truncate text-slate-300">{target.server}</span>
                   <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                    <div className="h-full rounded-full bg-purple-500" style={{ width: `${width}%` }} />
+                    <div className="h-full rounded-full bg-purple-500 transition-all" style={{ width: `${width}%` }} />
                   </div>
-                  <span className="font-mono text-slate-200">{valid ? `${target.pingMs} ms` : 'Sem resposta'}</span>
+                  <span className="font-mono tabular-nums text-slate-200 min-w-[64px] text-right">
+                    {valid ? `${target.pingMs} ms` : 'Sem resp.'}
+                  </span>
                 </div>
               );
             })}
@@ -394,7 +405,7 @@ export const NetworkLabView: React.FC = () => {
         )}
       </div>
 
-      {/* Real DNS Resolution Benchmark Section */}
+      {/* Real DNS Resolution Section */}
       <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
         <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
           <div className="flex items-center gap-2">
@@ -403,7 +414,7 @@ export const NetworkLabView: React.FC = () => {
               {t.networkLab.dnsTitle}
             </span>
           </div>
-          <span className="text-slate-500 font-mono">{t.networkLab.dnsNodeQuery}</span>
+          <span className="text-slate-500 font-mono">{dnsResults.length} consulta(s)</span>
         </div>
 
         {dnsResults.length === 0 ? (
@@ -417,16 +428,20 @@ export const NetworkLabView: React.FC = () => {
                 key={i}
                 className="p-3.5 rounded-lg bg-[#0a0c13] border border-slate-800 space-y-1.5 text-xs"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-white truncate">{d.provider}</span>
-                  <span className="text-[10px] text-slate-500 font-mono">{d.dnsIp}</span>
+                  <span className={`text-[10px] font-mono ${d.isSuccess ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {d.status}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center text-slate-400 font-mono tabular-nums pt-1">
                   <span>{t.networkLab.resolutionTime}</span>
                   {d.resolveTimeMs !== null ? (
-                    <span className="text-emerald-400 font-bold">{d.resolveTimeMs} ms</span>
+                    <span className="text-emerald-400 font-bold">
+                      {d.resolveTimeMs === 0 ? '< 1 ms' : `${d.resolveTimeMs} ms`}
+                    </span>
                   ) : (
-                    <span className="text-rose-400 font-semibold">{t.networkLab.measurementUnavailable}</span>
+                    <span className="text-rose-400 font-semibold">Falhou</span>
                   )}
                 </div>
               </div>
@@ -435,7 +450,7 @@ export const NetworkLabView: React.FC = () => {
         )}
       </div>
 
-      {/* External Gaming Servers Real Matrix */}
+      {/* External Targets Detail Matrix */}
       <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
         <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
           <div className="flex items-center gap-2">
@@ -444,7 +459,7 @@ export const NetworkLabView: React.FC = () => {
               {t.networkLab.externalGamingTargetsTitle}
             </span>
           </div>
-          <span className="text-slate-500 font-mono">{t.networkLab.destinationLabel}</span>
+          <span className="text-slate-500 font-mono">TCP + ICMP</span>
         </div>
 
         {targetResults.length === 0 ? (
@@ -454,7 +469,7 @@ export const NetworkLabView: React.FC = () => {
         ) : (
           <div className="divide-y divide-slate-800/80">
             {targetResults.map((target, idx) => (
-              <div key={idx} className="py-3.5 flex items-center justify-between gap-4 text-xs">
+              <div key={idx} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                 <div className="space-y-0.5">
                   <div className="font-bold text-white flex items-center gap-2">
                     <span>{target.server}</span>
@@ -462,12 +477,15 @@ export const NetworkLabView: React.FC = () => {
                       ({target.host})
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-400">{target.location}</div>
+                  <div className="text-[11px] text-slate-400">
+                    {target.tcpState ? `TCP: ${target.tcpState}` : target.location}
+                    {target.icmpStatus ? ` · ICMP: ${target.icmpStatus}` : ''}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-6 font-mono tabular-nums">
                   <div>
-                    <span className="text-slate-500 block text-[9px] uppercase">Resposta do serviço</span>
+                    <span className="text-slate-500 block text-[9px] uppercase font-sans">Handshake TCP</span>
                     {target.pingMs !== null ? (
                       <span
                         className={`text-sm font-bold ${
@@ -481,31 +499,29 @@ export const NetworkLabView: React.FC = () => {
                         {target.pingMs} ms
                       </span>
                     ) : (
-                      <span className="text-xs text-rose-400">{t.networkLab.measurementUnavailable}</span>
+                      <span className="text-xs text-rose-400">Falhou</span>
                     )}
                   </div>
 
                   <div>
-                    <span className="text-slate-500 block text-[9px] uppercase">Variação</span>
-                    <span className="text-slate-300 text-sm">
-                      {target.jitterMs !== null ? `±${target.jitterMs} ms` : '—'}
+                    <span className="text-slate-500 block text-[9px] uppercase font-sans">Ping ICMP</span>
+                    <span className="text-cyan-300 text-sm font-semibold">
+                      {target.icmpMs !== null ? `${target.icmpMs} ms` : '—'}
                     </span>
                   </div>
 
                   <div>
-                    <span className="text-slate-500 block text-[9px] uppercase">
-                      Falha de conexão TCP
-                    </span>
+                    <span className="text-slate-500 block text-[9px] uppercase font-sans">Perda / Falha</span>
                     <span
                       className={`text-sm font-bold ${
-                        target.tcpFailurePercent === 0
+                        (target.packetLossPercent ?? target.tcpFailurePercent) === 0
                           ? 'text-emerald-400'
-                          : target.tcpFailurePercent < 30
+                          : (target.packetLossPercent ?? target.tcpFailurePercent) < 30
                           ? 'text-amber-400'
                           : 'text-rose-400'
                       }`}
                     >
-                      {target.tcpFailurePercent}%
+                      {target.packetLossPercent ?? target.tcpFailurePercent}%
                     </span>
                   </div>
                 </div>

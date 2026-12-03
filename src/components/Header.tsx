@@ -78,16 +78,15 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Center Notice: Environment & Native Windows Agent State */}
-      <div className="hidden lg:flex items-center gap-2.5 bg-[#131622] px-3.5 py-1 rounded-md border border-slate-800 text-xs">
+      <div className="hidden lg:flex items-center gap-2 bg-[#131622] px-3 py-1 rounded-md border border-slate-800 text-xs">
         {agentStatus.isConnected ? (
           <div className="flex items-center gap-2 text-emerald-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="font-semibold">{t.common.nativeAgentConnected}</span>
-            <span className="text-[10px] text-slate-500 font-mono">
-              ({agentStatus.platform}
-              {agentStatus.isElevated ? ' · Admin' : ''}
-              {agentStatus.isPortable ? ' · Portátil' : ''})
+            <span className="font-semibold">Windows Conectado</span>
+            <span className="text-[10px] text-slate-400 font-mono">
+              {agentStatus.isElevated ? 'Admin' : 'Padrão'}
+              {agentStatus.isPortable ? ' · Portátil' : ''}
             </span>
           </div>
         ) : (
@@ -153,27 +152,28 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Score indicator */}
         <div
           onClick={() => onNavigate('diagnostics')}
-          className="cursor-pointer flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#161a27] hover:bg-[#1a2030] border border-purple-900/40 text-xs transition-colors"
+          className="cursor-pointer hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161a27] hover:bg-[#1a2030] border border-purple-900/40 text-xs transition-colors"
           title="Ver Diagnóstico do PC"
         >
           <span className="text-slate-400">{t.common.overallHealth}:</span>
           <span
-            className={`font-bold font-mono ${
-              overallScore >= 90
+            className={`font-bold font-mono tabular-nums ${
+              overallScore >= 85
                 ? 'text-emerald-400'
-                : overallScore >= 75
+                : overallScore >= 65
                 ? 'text-amber-400'
-                : 'text-rose-400'
+                : overallScore > 0
+                ? 'text-rose-400'
+                : 'text-slate-400'
             }`}
           >
-            {overallScore}/100
+            {overallScore > 0 ? `${overallScore}/100` : '--'}
           </span>
         </div>
 
         {/* Web-only installers: hidden automatically inside the installed Windows desktop app */}
         {!desktopMode && (
           <>
-            {/* Windows Installer (.EXE) & Portable (.ZIP) Selector Modal */}
             <button
               onClick={() => setIsDownloadModalOpen(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-500/50 text-emerald-300 hover:text-emerald-100 text-xs font-bold transition-colors cursor-pointer shadow-sm"
@@ -183,14 +183,13 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:inline">Baixar App (.EXE / Portátil)</span>
             </button>
 
-            {/* Quick Solution Download */}
             <button
               onClick={onDownloadSolution}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#181c2b] hover:bg-[#20263a] border border-purple-500/40 text-purple-300 hover:text-purple-200 text-xs font-semibold transition-colors cursor-pointer shadow-sm"
               title="Baixar Solução Completa C# .NET 10 (.zip)"
             >
               <Download className="w-3.5 h-3.5 text-purple-400" />
-              <span className="hidden sm:inline">{t.common.downloadSolution}</span>
+              <span className="hidden xl:inline">{t.common.downloadSolution}</span>
             </button>
           </>
         )}
@@ -198,18 +197,11 @@ export const Header: React.FC<HeaderProps> = ({
         {/* BOOST NOW Primary Action */}
         <button
           onClick={onOpenBoostModal}
-          className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-gradient-to-r from-purple-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 text-white text-xs font-bold uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 active:scale-95"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-gradient-to-r from-purple-600 to-violet-600 hover:from-purple-500 hover:to-violet-500 text-white text-xs font-bold uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 active:scale-95"
         >
           <Zap className="w-3.5 h-3.5 fill-current" />
           <span>{t.common.boostNow}</span>
         </button>
-
-        {/* Window controls styling mockup */}
-        <div className="flex items-center gap-2 pl-2 border-l border-slate-800 text-slate-500">
-          <div className="w-3 h-3 rounded-full bg-slate-700/60" title="Minimizar"></div>
-          <div className="w-3 h-3 rounded-full bg-slate-700/60" title="Maximizar"></div>
-          <div className="w-3 h-3 rounded-full bg-rose-500/80" title="Fechar"></div>
-        </div>
       </div>
 
       {!desktopMode && (
