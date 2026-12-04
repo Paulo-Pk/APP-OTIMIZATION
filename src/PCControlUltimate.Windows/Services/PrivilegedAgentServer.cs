@@ -1820,7 +1820,7 @@ public class PrivilegedAgentServer : IDisposable
                         // First attempt real Gemini AI cloud endpoint so the installed desktop app gets conversational AI responses
                         try
                         {
-                            using var forwardContent = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+                            using var forwardContent = new StringContent(body, Encoding.UTF8, "application/json");
                             using var cloudRes = await _cloudAiHttpClient.PostAsync(CloudAiDiagnoseEndpoint, forwardContent, cancellationToken);
                             if (cloudRes.IsSuccessStatusCode)
                             {
