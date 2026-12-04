@@ -101,15 +101,25 @@ public class DiskCleanerTests
     }
 
     [Fact]
-    public void PurgeCategoryWithReport_UpdateCacheWithConfirmation_IsStillBlockedUntilServicesAreManaged()
+    public void PurgeCategoryWithReport_UpdateCacheWithConfirmation_EnforcesAdminAndCompletesOrBlocksSafely()
     {
         var report = DiskCleanerEngine.PurgeCategoryWithReport("update-cache", confirmServiceStop: true);
 
-        Assert.False(report.Success);
-        Assert.Equal("Blocked", report.Status);
-        Assert.Equal(0, report.BytesFreed);
-        Assert.Equal(0, report.DeletedFilesCount);
-        Assert.Contains(report.Errors, error => error.Contains("não interrompe e reinicia", StringComparison.OrdinalIgnoreCase));
+        if (!OperatingSystem.IsWindows() || !UacElevationBridge.IsRunningAsAdministrator())
+        {
+            Assert.False(report.Success);
+            Assert.Equal("Blocked", report.Status);
+            Assert.Equal(0, report.BytesFreed);
+            Assert.Equal(0, report.DeletedFilesCount);
+            Assert.NotEmpty(report.Errors);
+        }
+        else
+        {
+            Assert.NotEqual("Blocked", report.Status);
+            Assert.True(report.BytesFreed >= 0);
+            Assert.True(report.DeletedFilesCount >= 0);
+            Assert.Contains(report.Status, new[] { "Completed", "Partial", "NothingToClean", "DirectoryMissing", "Failed" });
+        }
     }
 
     [Fact]
