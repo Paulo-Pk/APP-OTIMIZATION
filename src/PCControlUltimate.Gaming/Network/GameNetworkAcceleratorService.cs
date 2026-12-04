@@ -384,7 +384,10 @@ public static class GameNetworkAcceleratorService
                         if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(installDir) || string.IsNullOrWhiteSpace(appId)) continue;
                         string location = Path.GetFullPath(Path.Combine(apps, "common", installDir));
                         if (Directory.Exists(location))
-                            Add(new InstalledGameEntry(title, "Steam", location, appId, null, true));
+                        {
+                            string? localCover = TryReadSteamLocalLibraryCacheCoverDataUri(steamRoots, appId);
+                            Add(new InstalledGameEntry(title, "Steam", location, appId, null, true, localCover));
+                        }
                     }
                     catch { /* Skip unreadable or malformed manifests. */ }
                 }
@@ -566,6 +569,57 @@ public static class GameNetworkAcceleratorService
     private static string BuildSteamHeaderCoverUrl(string appId) =>
         $"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appId}/header.jpg";
 
+    private static string? TryReadSteamLocalLibraryCacheCoverDataUri(IEnumerable<string> steamRoots, string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId) || !Regex.IsMatch(appId, @"^\d+$"))
+            return null;
+
+        foreach (string root in steamRoots)
+        {
+            try
+            {
+                string libCache = Path.Combine(root, "appcache", "librarycache");
+                if (!Directory.Exists(libCache)) continue;
+
+                var candidateFiles = new List<string>
+                {
+                    Path.Combine(libCache, $"{appId}_header.jpg"),
+                    Path.Combine(libCache, $"{appId}_library_600x900.jpg"),
+                    Path.Combine(libCache, appId, "header.jpg"),
+                    Path.Combine(libCache, appId, "library_600x900.jpg")
+                };
+
+                string appCacheSubDir = Path.Combine(libCache, appId);
+                if (Directory.Exists(appCacheSubDir))
+                {
+                    try
+                    {
+                        foreach (string hashDir in Directory.EnumerateDirectories(appCacheSubDir, "*", SearchOption.TopDirectoryOnly))
+                        {
+                            candidateFiles.Add(Path.Combine(hashDir, "header.jpg"));
+                            candidateFiles.Add(Path.Combine(hashDir, "library_600x900.jpg"));
+                        }
+                    }
+                    catch { }
+                }
+
+                foreach (string filePath in candidateFiles)
+                {
+                    if (!File.Exists(filePath)) continue;
+                    var fi = new FileInfo(filePath);
+                    if (fi.Length is > 512 and <= 512 * 1024)
+                    {
+                        byte[] bytes = File.ReadAllBytes(filePath);
+                        return $"data:image/jpeg;base64,{Convert.ToBase64String(bytes)}";
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
     private static int LauncherPriority(string launcher) => launcher.ToLowerInvariant() switch
     {
         "steam" => 10,
@@ -582,46 +636,63 @@ public static class GameNetworkAcceleratorService
 
     private static List<InstalledGameEntry> DeduplicateInstalledGames(List<InstalledGameEntry> candidates)
     {
-        // 1. Deduplicate entries sharing the exact same InstallLocation (common when DLCs/expansions
-        // register separate Uninstall entries pointing to the base game's directory).
         static string NormalizeDir(string path) =>
             Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        var byLocation = new Dictionary<string, InstalledGameEntry>(StringComparer.OrdinalIgnoreCase);
+        // 1. Deduplicate entries sharing the exact same InstallLocation ONLY when they come from
+        // different launchers (e.g., a generic Uninstall entry duplicating a primary launcher manifest)
+        // or have the exact same title. Distinct AppIds registered under the same primary launcher
+        // catalog (such as multi-executable GOG entries in the same root) are preserved.
+        var uniqueByLoc = new List<InstalledGameEntry>();
         foreach (var candidate in candidates)
         {
             string normLoc;
             try { normLoc = NormalizeDir(candidate.InstallLocation); }
             catch { normLoc = candidate.InstallLocation.Trim(); }
 
-            if (!byLocation.TryGetValue(normLoc, out var existing))
+            int existingIdx = uniqueByLoc.FindIndex(existing =>
             {
-                byLocation[normLoc] = candidate;
+                string existLoc;
+                try { existLoc = NormalizeDir(existing.InstallLocation); }
+                catch { existLoc = existing.InstallLocation.Trim(); }
+
+                if (!string.Equals(normLoc, existLoc, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                bool sameLauncherDistinctApps =
+                    string.Equals(existing.Launcher, candidate.Launcher, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(existing.AppId, candidate.AppId, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(existing.Title, candidate.Title, StringComparison.OrdinalIgnoreCase);
+
+                return !sameLauncherDistinctApps;
+            });
+
+            if (existingIdx < 0)
+            {
+                uniqueByLoc.Add(candidate);
                 continue;
             }
 
-            // Prefer primary launcher manifest over generic Uninstall entry, then prefer shorter base title
+            var existingEntry = uniqueByLoc[existingIdx];
             int candPrio = LauncherPriority(candidate.Launcher);
-            int existPrio = LauncherPriority(existing.Launcher);
+            int existPrio = LauncherPriority(existingEntry.Launcher);
             bool preferCandidate =
                 candPrio > existPrio ||
-                (candPrio == existPrio && candidate.Title.Length < existing.Title.Length);
+                (candPrio == existPrio && candidate.Title.Length < existingEntry.Title.Length);
 
             if (preferCandidate)
             {
-                byLocation[normLoc] = candidate with
+                uniqueByLoc[existingIdx] = candidate with
                 {
-                    CoverImageUrl = candidate.CoverImageUrl ?? existing.CoverImageUrl,
-                    ExecutablePath = candidate.ExecutablePath ?? existing.ExecutablePath
+                    CoverImageUrl = candidate.CoverImageUrl ?? existingEntry.CoverImageUrl,
+                    ExecutablePath = candidate.ExecutablePath ?? existingEntry.ExecutablePath
                 };
             }
-            else if (string.IsNullOrWhiteSpace(existing.CoverImageUrl) && !string.IsNullOrWhiteSpace(candidate.CoverImageUrl))
+            else if (string.IsNullOrWhiteSpace(existingEntry.CoverImageUrl) && !string.IsNullOrWhiteSpace(candidate.CoverImageUrl))
             {
-                byLocation[normLoc] = existing with { CoverImageUrl = candidate.CoverImageUrl };
+                uniqueByLoc[existingIdx] = existingEntry with { CoverImageUrl = candidate.CoverImageUrl };
             }
         }
-
-        var uniqueByLoc = byLocation.Values.ToList();
 
         // 2. Drop entries whose InstallLocation is a subfolder inside another detected base game
         // (e.g., "...\Game\DLC\Expansion1").
@@ -665,8 +736,8 @@ public static class GameNetworkAcceleratorService
     }
 
     /// <summary>
-    /// Enriches discovered games missing a CoverImageUrl by querying Steam's public store search API
-    /// (plus curated official art for major non-Steam exclusives), with in-memory caching and bounded timeouts.
+    /// Enriches discovered games with official cover URLs (including Valve's hashed store_item_assets URLs
+    /// for 2024-2026 titles and curated official art for non-Steam exclusives).
     /// </summary>
     public static async Task<IReadOnlyList<InstalledGameEntry>> EnrichGameCoversAsync(
         IReadOnlyList<InstalledGameEntry> games,
@@ -675,10 +746,13 @@ public static class GameNetworkAcceleratorService
         if (games.Count == 0) return games;
 
         var results = games.ToArray();
-        var missingIndices = new List<int>();
+        var indicesToLookup = new List<int>();
         for (int i = 0; i < results.Length; i++)
         {
-            if (!string.IsNullOrWhiteSpace(results[i].CoverImageUrl)) continue;
+            string? currentCover = results[i].CoverImageUrl;
+            // Embedded data:image/ local covers are already verified offline
+            if (!string.IsNullOrWhiteSpace(currentCover) && currentCover.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                continue;
 
             string? curated = TryGetCuratedOfficialCoverUrl(results[i].Title);
             if (!string.IsNullOrWhiteSpace(curated))
@@ -694,25 +768,25 @@ public static class GameNetworkAcceleratorService
                 continue;
             }
 
-            missingIndices.Add(i);
+            indicesToLookup.Add(i);
         }
 
-        if (missingIndices.Count == 0) return results;
+        if (indicesToLookup.Count == 0) return results;
 
         using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budgetCts.CancelAfter(TimeSpan.FromSeconds(4));
-        using var sem = new SemaphoreSlim(5, 5);
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(5));
+        using var sem = new SemaphoreSlim(6, 6);
 
-        var tasks = missingIndices.Take(20).Select(async idx =>
+        var tasks = indicesToLookup.Take(24).Select(async idx =>
         {
             string title = results[idx].Title;
+            string appId = results[idx].AppId;
             try
             {
                 await sem.WaitAsync(budgetCts.Token).ConfigureAwait(false);
                 try
                 {
-                    string? url = await LookupSteamStoreHeaderUrlAsync(title, budgetCts.Token).ConfigureAwait(false);
-                    ResolvedCoverCache[title] = url;
+                    string? url = await ResolveSingleGameCoverAsync(title, appId, budgetCts.Token).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(url))
                     {
                         results[idx] = results[idx] with { CoverImageUrl = url };
@@ -725,7 +799,7 @@ public static class GameNetworkAcceleratorService
             }
             catch
             {
-                // Network offline or timeout — leave cover empty gracefully
+                // Network offline or timeout — keep fallback cover gracefully
             }
         });
 
@@ -735,45 +809,130 @@ public static class GameNetworkAcceleratorService
         }
         catch
         {
-            // Keep all covers resolved within the 4s budget
+            // Keep all covers resolved within the budget
         }
 
         return results;
     }
 
+    public static async Task<string?> ResolveSingleGameCoverAsync(
+        string? title,
+        string? appId,
+        CancellationToken cancellationToken = default)
+    {
+        string safeTitle = (title ?? string.Empty).Trim();
+        string safeAppId = (appId ?? string.Empty).Trim();
+
+        if (!string.IsNullOrWhiteSpace(safeTitle))
+        {
+            string? curated = TryGetCuratedOfficialCoverUrl(safeTitle);
+            if (!string.IsNullOrWhiteSpace(curated))
+                return curated;
+
+            if (ResolvedCoverCache.TryGetValue(safeTitle, out string? cached) && !string.IsNullOrWhiteSpace(cached))
+                return cached;
+        }
+
+        string? resolved = null;
+        if (!string.IsNullOrWhiteSpace(safeTitle))
+        {
+            resolved = await LookupSteamStoreHeaderUrlAsync(safeTitle, safeAppId, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                ResolvedCoverCache[safeTitle] = resolved;
+                return resolved;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(safeAppId) && Regex.IsMatch(safeAppId, @"^\d+$"))
+        {
+            return BuildSteamHeaderCoverUrl(safeAppId);
+        }
+
+        return null;
+    }
+
+    private static string CleanGameTitleForCoverSearch(string rawTitle)
+    {
+        if (string.IsNullOrWhiteSpace(rawTitle)) return string.Empty;
+        string cleaned = Regex.Replace(rawTitle, @"[™®©]", " ");
+        cleaned = Regex.Replace(
+            cleaned,
+            @"\b(standard\s+edition|deluxe\s+edition|ultimate\s+edition|complete\s+edition|game\s+of\s+the\s+year(?:\s+edition)?|goty|definitive\s+edition|anniversary\s+edition|gold\s+edition|premium\s+edition|enhanced\s+edition|legacy\s+edition|remastered|launcher|win64|x64|64-bit|32-bit|pc|windows\s+10|windows\s+11)\b",
+            " ",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        cleaned = Regex.Replace(cleaned, @"\([^)]*\)|\[[^\]]*\]", " ");
+        cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim(' ', '-', ':', '–', '—');
+        return cleaned.Length >= 2 ? cleaned : rawTitle.Trim();
+    }
+
     private static string? TryGetCuratedOfficialCoverUrl(string title)
     {
-        string norm = Regex.Replace(title.ToLowerInvariant(), @"[^a-z0-9]+", " ").Trim();
+        string norm = Regex.Replace(CleanGameTitleForCoverSearch(title).ToLowerInvariant(), @"[^a-z0-9]+", " ").Trim();
         return norm switch
         {
             "valorant" => "https://cmsassets.rgpub.io/sanity/images/dsfx7636/news_live/c42608568f15c64438e15c4529f7388a28097009-1920x1080.jpg",
             "league of legends" => "https://cmsassets.rgpub.io/sanity/images/dsfx7636/news/9eb028de391e65072d06e77f06d0955f66b9fa2c-1920x1080.jpg",
             "fortnite" => "https://cdn2.unrealengine.com/social-image-chapter4-s3-3840x2160-d35912cc25ad.jpg",
+            "minecraft" or "minecraft java" or "minecraft bedrock" => "https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/key-art/Homepage_Discover-our-games_MC-Vanilla-KeyArt_864x864.jpg",
+            "roblox" or "roblox player" => "https://images.rbxcdn.com/d66ae37d46e00a1ecacfe9531986690a.jpg",
+            "genshin impact" => "https://fastcdn.hoyoverse.com/content-v2/hk4e/123585/c4866b274d35fb18ce1fa3998fa5a4a2_5512979540579538411.jpg",
             "rocket league" => BuildSteamHeaderCoverUrl("252950"),
             "fall guys" => BuildSteamHeaderCoverUrl("1097150"),
-            "counter strike 2" or "cs2" => BuildSteamHeaderCoverUrl("730"),
-            "grand theft auto v" or "gta v" or "gta 5" => BuildSteamHeaderCoverUrl("271590"),
+            "counter strike 2" or "cs2" or "counter strike global offensive" => BuildSteamHeaderCoverUrl("730"),
+            "grand theft auto v" or "gta v" or "gta 5" or "fivem" => BuildSteamHeaderCoverUrl("271590"),
             "red dead redemption 2" => BuildSteamHeaderCoverUrl("1174180"),
             "cyberpunk 2077" => BuildSteamHeaderCoverUrl("1091500"),
             "elden ring" => BuildSteamHeaderCoverUrl("1245620"),
             "apex legends" => BuildSteamHeaderCoverUrl("1172470"),
             "overwatch 2" or "overwatch" => BuildSteamHeaderCoverUrl("2357570"),
             "diablo iv" or "diablo 4" => BuildSteamHeaderCoverUrl("2344520"),
-            "call of duty" or "call of duty warzone" or "warzone" => BuildSteamHeaderCoverUrl("1938090"),
+            "call of duty" or "call of duty hq" or "call of duty warzone" or "warzone" => BuildSteamHeaderCoverUrl("1938090"),
             "pubg battlegrounds" or "pubg" => BuildSteamHeaderCoverUrl("578080"),
             "dota 2" => BuildSteamHeaderCoverUrl("570"),
             "the sims 4" => BuildSteamHeaderCoverUrl("1222670"),
             "rainbow six siege" or "tom clancy s rainbow six siege" => BuildSteamHeaderCoverUrl("359550"),
             "forza horizon 5" => BuildSteamHeaderCoverUrl("1551360"),
-            "ea sports fc 25" => BuildSteamHeaderCoverUrl("2669320"),
-            "ea sports fc 24" => BuildSteamHeaderCoverUrl("2195250"),
+            "forza horizon 4" => BuildSteamHeaderCoverUrl("1293830"),
+            "ea sports fc 25" or "fc 25" => BuildSteamHeaderCoverUrl("2669320"),
+            "ea sports fc 24" or "fc 24" => BuildSteamHeaderCoverUrl("2195250"),
+            "dead by daylight" => BuildSteamHeaderCoverUrl("381210"),
+            "rust" => BuildSteamHeaderCoverUrl("252490"),
+            "euro truck simulator 2" => BuildSteamHeaderCoverUrl("227300"),
+            "terraria" => BuildSteamHeaderCoverUrl("105600"),
+            "stardew valley" => BuildSteamHeaderCoverUrl("413150"),
+            "baldur s gate 3" => BuildSteamHeaderCoverUrl("1086940"),
+            "palworld" => BuildSteamHeaderCoverUrl("1623730"),
+            "helldivers 2" => BuildSteamHeaderCoverUrl("553850"),
+            "hogwarts legacy" => BuildSteamHeaderCoverUrl("990080"),
+            "the witcher 3 wild hunt" or "the witcher 3" => BuildSteamHeaderCoverUrl("292030"),
+            "battlefield 2042" => BuildSteamHeaderCoverUrl("1517290"),
             _ => null
         };
     }
 
-    private static async Task<string?> LookupSteamStoreHeaderUrlAsync(string title, CancellationToken cancellationToken)
+    private static string UpgradeSteamTinyImageToHeaderUrl(string tinyImageUrl, int appId)
     {
-        string cleanTitle = Regex.Replace(title, @"[™®©]", "").Trim();
+        if (string.IsNullOrWhiteSpace(tinyImageUrl))
+            return BuildSteamHeaderCoverUrl(appId.ToString());
+
+        // Steam storesearch tiny_image includes Valve's asset SHA1 hash folder for 2024-2026 titles:
+        // e.g. https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2767030/0645.../capsule_231x87.jpg?t=...
+        // Replacing capsule_231x87.jpg with header.jpg yields the full-resolution 460x215 header cover with valid hash.
+        if (tinyImageUrl.Contains("capsule_231x87", StringComparison.OrdinalIgnoreCase))
+        {
+            return Regex.Replace(tinyImageUrl, @"capsule_231x87\.jpg", "header.jpg", RegexOptions.IgnoreCase);
+        }
+
+        return tinyImageUrl;
+    }
+
+    private static async Task<string?> LookupSteamStoreHeaderUrlAsync(
+        string title,
+        string? knownNumericAppId,
+        CancellationToken cancellationToken)
+    {
+        string cleanTitle = CleanGameTitleForCoverSearch(title);
         if (cleanTitle.Length < 2) return null;
 
         string url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(cleanTitle)}&l=english&cc=US";
@@ -796,33 +955,51 @@ public static class GameNetworkAcceleratorService
         if (queryTokens.Length == 0) return null;
 
         int? bestAppId = null;
+        string? bestTinyImage = null;
         double bestScore = 0;
 
-        foreach (var item in items.EnumerateArray().Take(5))
+        foreach (var item in items.EnumerateArray().Take(8))
         {
             if (!item.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number) continue;
+            int id = idEl.GetInt32();
             string itemName = item.TryGetProperty("name", out var nameEl) ? (nameEl.GetString() ?? "") : "";
+            string tinyImage = item.TryGetProperty("tiny_image", out var imgEl) ? (imgEl.GetString() ?? "") : "";
             if (string.IsNullOrWhiteSpace(itemName)) continue;
 
-            var itemTokens = new HashSet<string>(Tokenize(itemName), StringComparer.OrdinalIgnoreCase);
-            int matches = queryTokens.Count(t => itemTokens.Contains(t));
-            double ratio = (double)matches / Math.Max(queryTokens.Length, 1);
-
-            if (string.Equals(itemName.Trim(), cleanTitle, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(knownNumericAppId) &&
+                string.Equals(id.ToString(), knownNumericAppId, StringComparison.Ordinal))
             {
-                bestAppId = idEl.GetInt32();
+                bestAppId = id;
+                bestTinyImage = tinyImage;
+                break;
+            }
+
+            string cleanItemName = CleanGameTitleForCoverSearch(itemName);
+            if (string.Equals(cleanItemName, cleanTitle, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(itemName.Trim(), cleanTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                bestAppId = id;
+                bestTinyImage = tinyImage;
                 bestScore = 1.0;
                 break;
             }
 
-            if (ratio >= 0.6 && ratio > bestScore)
+            var itemTokens = new HashSet<string>(Tokenize(cleanItemName), StringComparer.OrdinalIgnoreCase);
+            int matches = queryTokens.Count(t => itemTokens.Contains(t));
+            double ratio = (double)matches / Math.Max(queryTokens.Length, 1);
+
+            if (ratio >= 0.5 && ratio > bestScore)
             {
                 bestScore = ratio;
-                bestAppId = idEl.GetInt32();
+                bestAppId = id;
+                bestTinyImage = tinyImage;
             }
         }
 
-        return bestAppId.HasValue ? BuildSteamHeaderCoverUrl(bestAppId.Value.ToString()) : null;
+        if (!bestAppId.HasValue)
+            return null;
+
+        return UpgradeSteamTinyImageToHeaderUrl(bestTinyImage ?? string.Empty, bestAppId.Value);
     }
 
     private static bool IsDlcOrNonGameCatalogEntry(string title)

@@ -115,7 +115,32 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
         return;
       }
 
-      // 2. Try posting to the local Windows agent across candidate loopback URLs
+      // 2. Deliver to same-origin Cloud Relay first (immune to browser Private Network Access / Firewall blocks)
+      let deliveredToCloudRelay = false;
+      const cloudRelayCandidates = Array.from(
+        new Set([
+          '/api/auth/desktop-session/complete',
+          `${AUTHORIZED_BRIDGE_ORIGIN}/api/auth/desktop-session/complete`,
+        ])
+      );
+      for (const relayUrl of cloudRelayCandidates) {
+        try {
+          const relayRes = await fetch(relayUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const relayData = await relayRes.json().catch(() => ({}));
+          if (relayRes.ok && relayData.success === true) {
+            deliveredToCloudRelay = true;
+            break;
+          }
+        } catch {
+          // try next relay candidate
+        }
+      }
+
+      // 3. Also try posting to the local Windows agent across candidate loopback URLs
       const candidateUrls = Array.from(
         new Set([
           `http://127.0.0.1:${safePort}/api/auth/google/complete`,
@@ -143,9 +168,9 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
         }
       }
 
-      if (deliveredToLocalAgent || deliveredToOpener) {
+      if (deliveredToCloudRelay || deliveredToLocalAgent || deliveredToOpener) {
         setStatus('done');
-        setMessage('Login concluído e sincronizado! Você já pode fechar esta aba e voltar para o PC Control Ultimate.');
+        setMessage('Login concluído e sincronizado automaticamente com o PC Control Ultimate! Você já pode voltar para o aplicativo.');
       } else {
         setStatus('code_ready');
         setMessage(

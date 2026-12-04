@@ -16,6 +16,181 @@ async function startServer() {
 
   app.use(express.json({ limit: '64kb' }));
 
+  // Allow the installed Windows desktop app (https://app.pccontrol.local or loopback) to reach cloud endpoints
+  app.use((req: Request, res: Response, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Token');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  // Cloud relay for Desktop Google OAuth sessions (bypasses browser Private Network Access blocks on 127.0.0.1)
+  interface CloudDesktopAuthSession {
+    state: string;
+    idToken: string | null;
+    accessToken: string | null;
+    email: string | null;
+    displayName: string | null;
+    photoURL: string | null;
+    createdAt: number;
+  }
+  const desktopAuthRelayMap = new Map<string, CloudDesktopAuthSession>();
+  const DESKTOP_AUTH_TTL_MS = 10 * 60 * 1000;
+
+  const pruneDesktopAuthRelay = () => {
+    const now = Date.now();
+    for (const [k, v] of desktopAuthRelayMap.entries()) {
+      if (now - v.createdAt > DESKTOP_AUTH_TTL_MS) {
+        desktopAuthRelayMap.delete(k);
+      }
+    }
+  };
+
+  app.post('/api/auth/desktop-session/complete', (req: Request, res: Response) => {
+    pruneDesktopAuthRelay();
+    const { state, idToken, accessToken, email, displayName, photoURL } = req.body || {};
+    const safeState = String(state || '').trim();
+    if (!safeState || (!idToken && !accessToken)) {
+      return res.status(400).json({ success: false, error: 'INVALID_PAYLOAD' });
+    }
+    desktopAuthRelayMap.set(safeState, {
+      state: safeState,
+      idToken: idToken ? String(idToken) : null,
+      accessToken: accessToken ? String(accessToken) : null,
+      email: email ? String(email) : null,
+      displayName: displayName ? String(displayName) : null,
+      photoURL: photoURL ? String(photoURL) : null,
+      createdAt: Date.now(),
+    });
+    return res.json({ success: true });
+  });
+
+  app.get('/api/auth/desktop-session/poll', (req: Request, res: Response) => {
+    pruneDesktopAuthRelay();
+    const safeState = String(req.query.state || '').trim();
+    if (!safeState) {
+      return res.status(400).json({ status: 'expired' });
+    }
+    const found = desktopAuthRelayMap.get(safeState);
+    if (!found) {
+      return res.json({ status: 'pending' });
+    }
+    return res.json({
+      status: 'completed',
+      idToken: found.idToken,
+      accessToken: found.accessToken,
+      email: found.email,
+      displayName: found.displayName,
+      photoURL: found.photoURL,
+    });
+  });
+
+  // Official Game Cover Resolver (handles 2024-2026 hashed Steam CDN assets + curated titles)
+  const gameCoverCache = new Map<string, string>();
+  const CURATED_GAME_COVERS: Record<string, string> = {
+    valorant: 'https://images.contentstack.io/v3/assets/bltb6530b271fddd0b1/blt3f072336e3f3ade4/63096d7be4a8c30e088e7720/Valorant_2022_E5A2_PlayVALORANT_ContentStackThumbnail_1200x628_MB01.png',
+    'league of legends': 'https://cmsassets.rgpub.io/sanity/images/dsfx7636/news/ffe8f50201af51a0956875d2aeeb9e662eb0b228-1920x1080.jpg',
+    fortnite: 'https://cdn2.unrealengine.com/social-image-chapter4-s3-3840x2160-d35912cc25ad.jpg',
+    minecraft: 'https://www.minecraft.net/content/dam/games/minecraft/key-art/Games_Subnav_Minecraft-300x465.jpg',
+    'genshin impact': 'https://fastcdn.hoyoverse.com/content-v2/hk4e/123510/e169918b73e3c6b4d2b4ff09a9c28b92_4313764552597828416.jpg',
+    'Counter-Strike 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/730/header.jpg',
+    'counter-strike 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/730/header.jpg',
+    'dota 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/570/header.jpg',
+    'apex legends': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1172470/header.jpg',
+    'overwatch 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2357570/header.jpg',
+    'cyberpunk 2077': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1091500/header.jpg',
+    'grand theft auto v': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/271590/header.jpg',
+    'elden ring': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1245620/header.jpg',
+    'red dead redemption 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1174180/header.jpg',
+    'baldur\'s gate 3': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1086940/header.jpg',
+    'helldivers 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/553850/header.jpg',
+    'black myth: wukong': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2358720/header.jpg',
+    'call of duty': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1938090/header.jpg',
+    'ea sports fc 25': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2669320/header.jpg',
+    'ea sports fc 24': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2195250/header.jpg',
+    'PUBG: BATTLEGROUNDS': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/578080/header.jpg',
+    'pubg: battlegrounds': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/578080/header.jpg',
+    'tom clancy\'s rainbow six siege': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/359550/header.jpg',
+    'diablo iv': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2344520/header.jpg',
+    rust: 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/252490/header.jpg',
+    'forza horizon 5': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1551360/header.jpg',
+  };
+
+  app.get('/api/games/cover', async (req: Request, res: Response) => {
+    const rawTitle = String(req.query.title || '').trim();
+    const rawAppId = String(req.query.appId || '').trim();
+    if (!rawTitle && !rawAppId) {
+      return res.json({ success: false, coverImageUrl: '' });
+    }
+
+    const cleanTitle = rawTitle
+      .replace(/[™®©]/g, ' ')
+      .replace(/\s*\((?:64-bit|32-bit|x64|x86|dx11|dx12|vulkan)\)\s*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const cacheKey = `${cleanTitle.toLowerCase()}|${rawAppId}`;
+    const cached = gameCoverCache.get(cacheKey);
+    if (cached) {
+      return res.json({ success: true, coverImageUrl: cached });
+    }
+
+    const lowerTitle = cleanTitle.toLowerCase();
+    for (const [key, url] of Object.entries(CURATED_GAME_COVERS)) {
+      if (lowerTitle === key || lowerTitle.includes(key)) {
+        gameCoverCache.set(cacheKey, url);
+        return res.json({ success: true, coverImageUrl: url });
+      }
+    }
+
+    const searchTerm = cleanTitle || rawAppId;
+    if (searchTerm) {
+      try {
+        const searchUrl = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(
+          searchTerm
+        )}&l=english&cc=US`;
+        const resp = await fetch(searchUrl, {
+          headers: { 'User-Agent': 'PCControlUltimate/2.5' },
+        });
+        if (resp.ok) {
+          const data: any = await resp.json();
+          const items = Array.isArray(data?.items) ? data.items : [];
+          if (items.length > 0) {
+            const matched =
+              (rawAppId && items.find((it: any) => String(it.id) === rawAppId)) || items[0];
+            const tinyImage = String(matched?.tiny_image || '');
+            const foundId = String(matched?.id || rawAppId || '');
+            let resolvedUrl = '';
+            if (tinyImage) {
+              resolvedUrl = tinyImage
+                .replace(/capsule_231x87\.jpg/i, 'header.jpg')
+                .replace(/capsule_sm_120\.jpg/i, 'header.jpg');
+            } else if (/^\d+$/.test(foundId)) {
+              resolvedUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${foundId}/header.jpg`;
+            }
+            if (resolvedUrl) {
+              gameCoverCache.set(cacheKey, resolvedUrl);
+              return res.json({ success: true, coverImageUrl: resolvedUrl });
+            }
+          }
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (/^\d+$/.test(rawAppId)) {
+      const fallbackUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${rawAppId}/header.jpg`;
+      gameCoverCache.set(cacheKey, fallbackUrl);
+      return res.json({ success: true, coverImageUrl: fallbackUrl });
+    }
+
+    return res.json({ success: false, coverImageUrl: '' });
+  });
+
   const geminiApiKey = process.env.GEMINI_API_KEY;
   let ai: GoogleGenAI | null = null;
   if (geminiApiKey) {
@@ -664,7 +839,8 @@ async function startServer() {
   // Intelligent PC Assistant endpoint
   app.post('/api/ai/diagnose', async (req: Request, res: Response) => {
     try {
-      const { hardwareData, userQuestion, diagnosticLogs, userProfile } = req.body;
+      const { hardwareData, userQuestion, diagnosticLogs, userProfile, chatHistory } = req.body;
+      const questionText = String(userQuestion || '').trim();
 
       const safeProfile =
         userProfile && typeof userProfile === 'object'
@@ -680,38 +856,63 @@ async function startServer() {
             }
           : null;
 
+      const buildConversationalOfflineReply = () => {
+        const qLower = questionText.toLowerCase();
+        const firstName = safeProfile?.displayName
+          ? safeProfile.displayName.split(' ')[0]
+          : 'usuário';
+        const cpuLoad = hardwareData?.cpu?.load ?? 0;
+        const cpuTemp =
+          hardwareData?.cpu?.temperatureAvailable && hardwareData?.cpu?.temperature > 0
+            ? `${Number(hardwareData.cpu.temperature).toFixed(1)} °C`
+            : 'sensor não exposto';
+        const gpuTemp =
+          hardwareData?.gpu?.temperature > 0
+            ? `${Number(hardwareData.gpu.temperature).toFixed(1)} °C`
+            : 'N/D';
+        const ramPct =
+          hardwareData?.ram?.percentage > 0
+            ? `${Number(hardwareData.ram.percentage).toFixed(1)}% (${hardwareData.ram.usedGB}/${hardwareData.ram.totalGB} GB)`
+            : 'N/D';
+
+        const cleaned = qLower.replace(/[^a-záàâãéêíóôõúç0-9\s]/gi, '').trim();
+        const isGreeting = [
+          'ola',
+          'olá',
+          'oi',
+          'opa',
+          'eae',
+          'e ai',
+          'bom dia',
+          'boa tarde',
+          'boa noite',
+          'tudo bem',
+          'ola tudo bem',
+          'oi tudo bem',
+        ].includes(cleaned);
+
+        if (isGreeting) {
+          return `Olá, **${firstName}**! Tudo ótimo por aqui. Estou monitorando o seu PC em tempo real (**CPU em ${cpuLoad}%**, **GPU a ${gpuTemp}** e **RAM em ${ramPct}**).\n\nComo posso te ajudar hoje? Você pode me perguntar sobre:\n- **Como ganhar mais FPS** ou eliminar travamentos (stuttering);\n- **Temperaturas** da sua CPU e GPU;\n- **Consumo de Memória RAM** e limpeza do sistema;\n- **Latência de rede (Ping/DNS)** ou atualização de **Drivers**.`;
+        }
+
+        return `Analisei sua dúvida sobre **"${questionText}"** com base nos sensores atuais do seu PC (**CPU: ${cpuLoad}% [${cpuTemp}]**, **GPU: ${gpuTemp}**, **RAM: ${ramPct}**):\n\n- Para otimizar desempenho com segurança, salve o seu **Perfil Atual** na **Central de Otimização** antes de aplicar o perfil **Conservador** ou **Equilibrado**.\n- Se notar quedas de FPS ou latência, use o **Laboratório de Desempenho (PresentMon)** ou o **Laboratório de Rede**.\n- Me conte mais detalhes sobre o que está acontecendo no seu PC ou em qual jogo você quer focar!`;
+      };
+
       if (!geminiApiKey || !ai) {
-        const cpuDesc = hardwareData?.cpu?.name || 'Não disponível (Agente desconectado)';
-        const gpuDesc = hardwareData?.gpu?.name || 'Não disponível (Agente desconectado)';
-        const profileHeader = safeProfile?.displayName
-          ? `• Perfil Ativo: ${safeProfile.displayName}${
-              safeProfile.isGoogleAuthenticated ? ' (Conta Google Sincronizada)' : ''
-            } — Foco: ${safeProfile.usageFocus || 'Jogos Competitivos'}\n`
-          : '';
         return res.status(200).json({
           success: true,
           isOffline: true,
-          response: `[MODO OFFLINE LOCAL - Sem chave de API Gemini configurada]
-Diagnóstico Técnico Baseado no Estado Real do PC Control Ultimate:
-${profileHeader}• CPU detectada: ${cpuDesc}
-• GPU detectada: ${gpuDesc}
-${
-  safeProfile?.favoriteGames
-    ? `• Jogos/Apps Prioritários do Perfil: ${safeProfile.favoriteGames}\n`
-    : ''
-}• Nota de Segurança: O PC Control Ultimate nunca simula leituras de sensores nem retorna falso sucesso quando o Agente Windows não está autenticado.
-• Recomendações Técnicas:
-  1. Crie um Backup dos Ajustes Suportados na aba Restore Center antes de aplicar mudanças.
-  2. Utilize o catálogo autorizado de Registro no Windows Tweaks para otimizar MMCSS e Game DVR com verificação pós-escrita.`,
+          response: buildConversationalOfflineReply(),
         });
       }
 
-      const systemPrompt = `Você é o PC CONTROL ULTIMATE INTELLIGENT ASSISTANT, especialista em engenharia de sistemas Windows 10/11, telemetria real LibreHardwareMonitor e análise de frametime Intel PresentMon.
-Regras:
-1. Responda no idioma solicitado pelo usuário com rigor técnico.
-2. Nunca invente leituras de temperatura, clock ou FPS caso os sensores estejam marcados como indisponíveis (0 ou vazios).
-3. Nunca recomende desativar Windows Defender, Firewall ou atualizações críticas de segurança.
-4. Se o usuário estiver autenticado com seu Perfil Pessoal / Conta Google, personalize o diagnóstico tratando-o pelo nome e priorizando o objetivo de uso, jogos favoritos, notas de setup e instruções personalizadas do perfil.`;
+      const systemPrompt = `Você é o Assistente Inteligente do PC Control Ultimate, um especialista amigável, direto e altamente técnico em Windows 10/11, hardware de PC, otimização de FPS e telemetria real (LibreHardwareMonitor / PresentMon).
+Regras OBRIGATÓRIAS:
+1. Converse naturalmente com o usuário! Se o usuário apenas cumprimentar (ex: "olá", "oi", "bom dia", "tudo bem?"), responda ao cumprimento de forma simpática e natural, cite brevemente 1 ou 2 dados reais da telemetria atual (se disponíveis) e pergunte em que pode ajudar — NÃO despeje um relatório longo padronizado quando o usuário só disse "olá".
+2. Responda especificamente à pergunta que o usuário fez. Cada resposta deve ser adaptada ao texto exato enviado pelo usuário e ao histórico da conversa.
+3. Nunca invente temperaturas ou leituras de sensores quando estiverem zeradas ou indisponíveis.
+4. Nunca recomende desativar Windows Defender, Firewall ou atualizações críticas de segurança.
+5. Trate o usuário pelo nome do Perfil Pessoal quando disponível e leve em conta seus jogos favoritos e objetivo de uso.`;
 
       const profileContextBlock = safeProfile
         ? `PERFIL PESSOAL DO USUÁRIO (${
@@ -728,34 +929,61 @@ Regras:
 `
         : '';
 
+      const formattedHistory = Array.isArray(chatHistory)
+        ? chatHistory
+            .slice(-8)
+            .map((m: any) => `${m?.role === 'user' ? 'USUÁRIO' : 'ASSISTENTE'}: ${String(m?.text || '').slice(0, 600)}`)
+            .join('\n')
+        : '';
+
       const prompt = `${profileContextBlock}TELEMETRIA ATUAL DO SISTEMA:
 ${JSON.stringify(hardwareData, null, 2)}
 
 DIAGNÓSTICOS E LOGS:
 ${JSON.stringify(diagnosticLogs || [], null, 2)}
 
-PERGUNTA DO USUÁRIO:
-${userQuestion || 'Analise o estado atual do sistema e recomende ações seguras.'}`;
+${formattedHistory ? `HISTÓRICO RECENTE DA CONVERSA:\n${formattedHistory}\n\n` : ''}MENSAGEM ATUAL DO USUÁRIO:
+${questionText || 'Analise o estado atual do sistema e recomende ações seguras.'}`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction: systemPrompt,
-        },
-      });
+      let responseText = '';
+      const candidateModels = ['gemini-3-flash-preview', 'gemini-2.5-flash'];
+      for (const modelName of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config: {
+              systemInstruction: systemPrompt,
+            },
+          });
+          if (response.text) {
+            responseText = response.text;
+            break;
+          }
+        } catch {
+          // Try next fallback model
+        }
+      }
+
+      if (!responseText) {
+        return res.status(200).json({
+          success: true,
+          isOffline: true,
+          response: buildConversationalOfflineReply(),
+        });
+      }
 
       return res.json({
         success: true,
         isOffline: false,
-        response: response.text || 'Nenhuma resposta gerada.',
+        response: responseText,
       });
     } catch {
       return res.status(200).json({
         success: true,
         isOffline: true,
         response:
-          'Serviço de IA indisponível no momento. Verifique a conexão com o Agente Windows para diagnósticos locais.',
+          'Não foi possível conectar ao motor de IA na nuvem neste instante. Verifique sua conexão ou pergunte sobre temperaturas, FPS, memória RAM, drivers ou rede para diagnóstico local.',
       });
     }
   });

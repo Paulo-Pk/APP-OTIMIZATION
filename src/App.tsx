@@ -468,7 +468,7 @@ function PCControlMainApp() {
       // Preserve last known installed games across brief reconnects instead of wiping the library.
       return;
     }
-    void refreshInstalledGames(false);
+    void refreshInstalledGames(true);
   }, [agentStatus.isConnected, refreshInstalledGames]);
 
   const allGames = useMemo(() => {

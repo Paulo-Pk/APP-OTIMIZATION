@@ -95,6 +95,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
     const payload = {
       hardwareData: telemetry,
       userQuestion: textToSend,
+      chatHistory: messages.slice(-8).map((m) => ({
+        role: m.role,
+        text: m.text,
+      })),
       userProfile: profile.isConnected
         ? {
             displayName: profile.displayName,
@@ -111,45 +115,58 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
       ],
     };
 
+    const CLOUD_AI_ENDPOINT =
+      'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/api/ai/diagnose';
+
     try {
       let replyText = '';
+      let fallbackOfflineText = '';
 
-      if (nativeBridge.getStatus().isConnected) {
+      // 1. Always try real conversational Gemini AI first (works on Web and inside Windows Desktop .EXE via CORS)
+      const isVirtualDesktopHost =
+        typeof window !== 'undefined' &&
+        window.location.hostname.toLowerCase() === 'app.pccontrol.local';
+
+      const aiEndpoints = isVirtualDesktopHost
+        ? [CLOUD_AI_ENDPOINT]
+        : ['/api/ai/diagnose', CLOUD_AI_ENDPOINT];
+
+      for (const endpoint of aiEndpoints) {
+        try {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (response.ok) {
+            const data = await response.json();
+            if (data?.response) {
+              if (!data.isOffline) {
+                replyText = data.response;
+                break;
+              } else if (!fallbackOfflineText) {
+                fallbackOfflineText = data.response;
+              }
+            }
+          }
+        } catch {
+          // Try next endpoint
+        }
+      }
+
+      // 2. If cloud Gemini was unreachable from browser fetch, try via the local Windows C# Agent (which also proxies to Gemini or provides conversational local fallback)
+      if (!replyText && nativeBridge.getStatus().isConnected) {
         const localResult = await nativeBridge.askLocalAssistant(payload);
         if (localResult?.success && localResult.response) {
           replyText = localResult.response;
-        } else {
-          // Fallback attempt to same-origin /api/ai/diagnose if running alongside dev server
-          try {
-            const response = await fetch('/api/ai/diagnose', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-            });
-            if (response.ok) {
-              const data = await response.json();
-              replyText = data.response || '';
-            }
-          } catch {
-            // ignore fallback failure
-          }
-          if (!replyText) {
-            replyText =
-              localResult?.error ||
-              'Não foi possível obter resposta do Assistente Local nesta tentativa. Tente novamente em alguns segundos.';
-          }
         }
-      } else {
-        const response = await fetch('/api/ai/diagnose', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const data = await response.json();
-        replyText = data.response || t.aiAssistant.genericError;
+      }
+
+      if (!replyText) {
+        replyText =
+          fallbackOfflineText ||
+          t.aiAssistant.genericError ||
+          'Não foi possível obter resposta do Assistente nesta tentativa. Tente novamente em alguns segundos.';
       }
 
       await appendChatMessage({
@@ -160,7 +177,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
     } catch {
       await appendChatMessage({
         role: 'assistant',
-        text: 'Serviço de IA temporariamente indisponível. Verifique se o Agente Windows Local está conectado e tente novamente.',
+        text: 'Serviço de IA temporariamente indisponível. Verifique sua conexão e tente novamente.',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
     } finally {

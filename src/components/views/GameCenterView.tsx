@@ -48,19 +48,64 @@ function buildCoverFallbackList(coverImage: string): string[] {
   return urls;
 }
 
+const resolvedCoverMemoryCache = new Map<string, string>();
+
 const GameCoverArtwork: React.FC<{ title: string; platform: string; coverImage: string }> = ({
   title,
   platform,
   coverImage,
 }) => {
-  const candidates = buildCoverFallbackList(coverImage);
+  const [dynamicCover, setDynamicCover] = useState<string>(() => {
+    const key = title.trim().toLowerCase();
+    return resolvedCoverMemoryCache.get(key) || '';
+  });
+  const [attemptedLookup, setAttemptedLookup] = useState(false);
+
+  const candidates = React.useMemo(() => {
+    const baseList = buildCoverFallbackList(coverImage);
+    if (dynamicCover && !baseList.includes(dynamicCover)) {
+      return [dynamicCover, ...baseList];
+    }
+    return baseList;
+  }, [coverImage, dynamicCover]);
+
   const [urlIndex, setUrlIndex] = useState(0);
 
   useEffect(() => {
     setUrlIndex(0);
-  }, [coverImage]);
+    setAttemptedLookup(false);
+  }, [coverImage, title]);
 
   const currentUrl = candidates[urlIndex];
+
+  useEffect(() => {
+    if (currentUrl || attemptedLookup || !title.trim()) return;
+    setAttemptedLookup(true);
+
+    const cacheKey = title.trim().toLowerCase();
+    const cached = resolvedCoverMemoryCache.get(cacheKey);
+    if (cached) {
+      setDynamicCover(cached);
+      setUrlIndex(0);
+      return;
+    }
+
+    const steamMatch = coverImage.match(/\/steam\/apps\/(\d+)\//i);
+    const extractedAppId = steamMatch ? steamMatch[1] : undefined;
+
+    let cancelled = false;
+    void nativeBridge.resolveGameCover(title, extractedAppId).then((url) => {
+      if (cancelled || !url) return;
+      resolvedCoverMemoryCache.set(cacheKey, url);
+      setDynamicCover(url);
+      setUrlIndex(0);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUrl, attemptedLookup, title, coverImage]);
+
   const initials = title
     .split(/\s+/)
     .filter(Boolean)
@@ -119,16 +164,17 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
   const [manualPlatform, setManualPlatform] = useState<GameProfile['platform']>('Steam');
   const [manualExePath, setManualExePath] = useState<string>('');
 
-  const handleSubmitManualGame = (e: React.FormEvent) => {
+  const handleSubmitManualGame = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = manualTitle.trim();
     if (!trimmed || !onAddManualGame) return;
+    const resolvedCover = await nativeBridge.resolveGameCover(trimmed).catch(() => '');
     onAddManualGame({
       id: `manual-${Date.now()}-${trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
       title: trimmed,
       platform: manualPlatform,
       executablePath: manualExePath.trim(),
-      coverImage: '',
+      coverImage: resolvedCover || '',
       processPriority: 'Normal',
       cpuAffinity: 'Todos',
       gpuPreference: 'Alto Desempenho',

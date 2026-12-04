@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -63,6 +64,11 @@ public class PrivilegedAgentServer : IDisposable
     private LocalhostOAuthTcpBridge? _oauthTcpBridge;
     private CancellationTokenSource? _cts;
     private bool _disposed;
+    private static readonly HttpClient _cloudAiHttpClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(12)
+    };
+    private const string CloudAiDiagnoseEndpoint = "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/api/ai/diagnose";
 
     public const int DefaultPort = 52194;
     public const int MaxRequestBodyBytes = 64 * 1024; // 64 KB max payload
@@ -843,6 +849,19 @@ public class PrivilegedAgentServer : IDisposable
                     _cachedDiscoveredGamesAtUtc = DateTimeOffset.UtcNow;
                 }
                 await SendJsonAsync(res, new { games = enrichedGames, cached = false, scannedAtUtc = DateTime.UtcNow.ToString("O"), scope = "Supported launcher manifests and registered game catalogs; no full-disk scan." });
+                return;
+            }
+
+            if (path == "/api/games/cover" && req.HttpMethod == "GET")
+            {
+                string? titleQuery = req.QueryString["title"];
+                string? appIdQuery = req.QueryString["appId"];
+                string? coverUrl = await GameNetworkAcceleratorService.ResolveSingleGameCoverAsync(titleQuery, appIdQuery, cancellationToken);
+                await SendJsonAsync(res, new
+                {
+                    success = !string.IsNullOrWhiteSpace(coverUrl),
+                    coverImageUrl = coverUrl ?? string.Empty
+                });
                 return;
             }
 
@@ -1798,6 +1817,40 @@ public class PrivilegedAgentServer : IDisposable
                             try { liveSnapshot = await _hardwareMonitor.CaptureSnapshotAsync(); } catch { }
                         }
 
+                        // First attempt real Gemini AI cloud endpoint so the installed desktop app gets conversational AI responses
+                        try
+                        {
+                            using var forwardContent = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+                            using var cloudRes = await _cloudAiHttpClient.PostAsync(CloudAiDiagnoseEndpoint, forwardContent, cancellationToken);
+                            if (cloudRes.IsSuccessStatusCode)
+                            {
+                                string cloudJson = await cloudRes.Content.ReadAsStringAsync(cancellationToken);
+                                using var cloudDoc = JsonDocument.Parse(cloudJson);
+                                if (cloudDoc.RootElement.TryGetProperty("response", out var respEl) &&
+                                    respEl.ValueKind == JsonValueKind.String)
+                                {
+                                    string cloudReply = (respEl.GetString() ?? "").Trim();
+                                    bool cloudOffline = cloudDoc.RootElement.TryGetProperty("isOffline", out var offEl) &&
+                                                        offEl.ValueKind == JsonValueKind.True;
+                                    if (!string.IsNullOrWhiteSpace(cloudReply) && !cloudOffline)
+                                    {
+                                        await SendJsonAsync(res, new
+                                        {
+                                            success = true,
+                                            isOffline = false,
+                                            mode = "cloud_gemini",
+                                            response = cloudReply
+                                        });
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // Fallback to conversational local assistant if offline
+                        }
+
                         string localAnswer = BuildLocalDiagnosticAssistantResponse(
                             userQuestion,
                             liveSnapshot,
@@ -2079,110 +2132,130 @@ public class PrivilegedAgentServer : IDisposable
         string? profileName,
         string? favoriteGames)
     {
-        string q = question.ToLowerInvariant();
-        var sb = new StringBuilder();
-
-        string greeting = !string.IsNullOrWhiteSpace(profileName)
-            ? $"Olá, {profileName.Split(' ')[0]}! Aqui está o diagnóstico local baseado nos sensores reais do seu PC:"
-            : "Aqui está o diagnóstico local baseado nos sensores reais do seu PC:";
-        sb.AppendLine(greeting);
-        sb.AppendLine();
+        string q = question.Trim().ToLowerInvariant();
+        string firstName = !string.IsNullOrWhiteSpace(profileName)
+            ? profileName.Trim().Split(' ')[0]
+            : "usuário";
 
         double? ramUsagePercent = (snap?.RamUsedGb.HasValue == true && snap.RamTotalGb.HasValue && snap.RamTotalGb.Value > 0)
             ? Math.Round((snap.RamUsedGb.Value / snap.RamTotalGb.Value) * 100.0, 1)
             : null;
 
-        // Real telemetry summary
-        sb.AppendLine("### Leitura Atual do Sistema");
-        if (snap != null)
-        {
-            string cpuTempText = snap.CpuPackageTemp.HasValue
-                ? $"{snap.CpuPackageTemp.Value:F1} °C"
-                : (isElevated ? "Sensor não exposto pelo hardware" : "Requer modo Administrador (sem ACPI térmico)");
-            string cpuLoadText = snap.CpuTotalLoad.HasValue ? $"{snap.CpuTotalLoad.Value:F1}%" : "Indisponível";
-            string gpuTempText = snap.GpuCoreTemp.HasValue ? $"{snap.GpuCoreTemp.Value:F1} °C" : "Indisponível";
-            string gpuHotspotText = snap.GpuHotspotTemp.HasValue ? $"{snap.GpuHotspotTemp.Value:F1} °C" : "Indisponível";
-            string ramText = ramUsagePercent.HasValue
-                ? $"{ramUsagePercent.Value:F1}% ({snap.RamUsedGb!.Value:F1}/{snap.RamTotalGb!.Value:F1} GB)"
-                : "Indisponível";
+        string cpuTempBrief = snap?.CpuPackageTemp.HasValue == true
+            ? $"{snap.CpuPackageTemp.Value:F1} °C"
+            : "sensor térmico indisponível neste modelo";
+        string gpuTempBrief = snap?.GpuCoreTemp.HasValue == true
+            ? $"{snap.GpuCoreTemp.Value:F1} °C"
+            : "N/D";
+        string ramBrief = ramUsagePercent.HasValue
+            ? $"{ramUsagePercent.Value:F1}% ({snap!.RamUsedGb!.Value:F1}/{snap.RamTotalGb!.Value:F1} GB)"
+            : "N/D";
 
-            sb.AppendLine($"- **CPU**: Uso {cpuLoadText} | Temperatura: {cpuTempText}");
-            sb.AppendLine($"- **GPU**: Núcleo {gpuTempText} | Hotspot: {gpuHotspotText}");
-            sb.AppendLine($"- **Memória RAM**: {ramText} em uso");
-            if (snap.GpuCoreTemp.HasValue && snap.GpuHotspotTemp.HasValue)
+        // Check if the user is just greeting or chatting casually
+        string cleanedGreeting = new string(q.Where(c => char.IsLetterOrDigit(c) || char.IsWhiteSpace(c)).ToArray()).Trim();
+        bool isGreetingOnly = cleanedGreeting is "ola" or "olá" or "oi" or "opa" or "eae" or "e ai" or "e aí" or
+                              "bom dia" or "boa tarde" or "boa noite" or "hey" or "hello" or "hi" or
+                              "tudo bem" or "ola tudo bem" or "oi tudo bem";
+
+        if (isGreetingOnly)
+        {
+            return $"Olá, **{firstName}**! Tudo ótimo por aqui e pronto para ajudar com o seu PC.\n\n" +
+                   $"No momento, sua máquina está operando com **GPU a {gpuTempBrief}**, **RAM em {ramBrief}** e **CPU com {snap?.CpuTotalLoad ?? 0:F1}% de uso** ({cpuTempBrief}).\n\n" +
+                   "Sobre o que você quer conversar ou analisar agora? Posso te ajudar com:\n" +
+                   "- **Aumento de FPS e estabilidade** nos seus jogos;\n" +
+                   "- **Temperaturas** da CPU e placa de vídeo (Hotspot e pasta térmica);\n" +
+                   "- **Redução de uso de Memória RAM** e inicialização do Windows;\n" +
+                   "- **Ping, perda de pacotes e DNS** para partidas competitivas;\n" +
+                   "- **Atualização de drivers** oficiais.";
+        }
+
+        if (q.Contains("quem e voce") || q.Contains("quem é você") || q.Contains("o que voce faz") || q.Contains("como funciona"))
+        {
+            return $"Sou o **Assistente Inteligente do PC Control Ultimate**, desenvolvido para analisar em tempo real os sensores reais do seu hardware (CPU, GPU, Memória RAM, Rede e Registro do Windows) e recomendar otimizações seguras e 100% reversíveis.\n\n" +
+                   "Pode me perguntar qualquer dúvida sobre desempenho em jogos, travamentos (stuttering), temperaturas, rede ou qual perfil da **Central de Otimização** é melhor para o seu PC!";
+        }
+
+        var sb = new StringBuilder();
+
+        if (q.Contains("temp") || q.Contains("quente") || q.Contains("calor") || q.Contains("thermal") || q.Contains("pasta") || q.Contains("hotspot") || q.Contains("cpu"))
+        {
+            sb.AppendLine($"### Análise Térmica em Tempo Real para {firstName}");
+            if (snap?.CpuPackageTemp.HasValue == true)
             {
-                double delta = Math.Round(snap.GpuHotspotTemp.Value - snap.GpuCoreTemp.Value, 1);
-                sb.AppendLine($"- **Delta Térmico GPU (Hotspot − Core)**: {delta:F1} °C {(delta > 20 ? "(atenção: possível ressecamento de pasta térmica)" : "(dentro do normal)")}");
+                double ct = snap.CpuPackageTemp.Value;
+                sb.AppendLine($"- **Temperatura da CPU**: **{ct:F1} °C** (Uso atual: {snap.CpuTotalLoad ?? 0:F1}%). {(ct >= 85 ? "Está elevada! Verifique o cooler, fluxo de ar do gabinete e pasta térmica." : "Está em uma faixa segura de operação.")}");
             }
-        }
-        else
-        {
-            sb.AppendLine("- Telemetria em tempo real indisponível no momento.");
-        }
-
-        sb.AppendLine($"- **Privilégio do Aplicativo**: {(isElevated ? "Administrador (acesso completo)" : "Usuário Padrão / Portátil (sem elevação UAC)")}");
-        sb.AppendLine();
-
-        // Context-aware recommendations based on the user's question and live data
-        sb.AppendLine("### Recomendações para a sua Pergunta");
-        bool matchedTopic = false;
-
-        if (q.Contains("temp") || q.Contains("quente") || q.Contains("calor") || q.Contains("thermal") || q.Contains("pasta") || q.Contains("hotspot") || q.Contains("throttling"))
-        {
-            matchedTopic = true;
-            if (snap?.CpuPackageTemp.HasValue == true && snap.CpuPackageTemp.Value >= 85)
-                sb.AppendLine("- **Alerta CPU**: A CPU está acima de 85 °C. Verifique obstrução nas saídas de ar, curva de ventoinhas e plano de energia.");
-            else if (snap?.CpuPackageTemp.HasValue == true)
-                sb.AppendLine($"- **CPU sob controle**: {snap.CpuPackageTemp.Value:F1} °C está em faixa segura para uso normal.");
-            else if (!isElevated)
-                sb.AppendLine("- **Sensor de CPU no modo portátil**: Sem privilégio de Administrador, o Windows bloqueia leitura direta de MSR da CPU. Use o perfil Conservador ou execute como Administrador quando possível.");
-
-            if (snap?.GpuCoreTemp.HasValue == true && snap.GpuHotspotTemp.HasValue && (snap.GpuHotspotTemp.Value - snap.GpuCoreTemp.Value) > 20)
-                sb.AppendLine("- **Hotspot elevado**: A diferença entre núcleo e hotspot da GPU passou de 20 °C — recomenda-se limpeza interna e revisão de pasta/thermal pads.");
             else
-                sb.AppendLine("- Mantenha entradas de ar livres e monitore a temperatura durante 5 minutos de carga real no Painel Central.");
+            {
+                sb.AppendLine($"- **CPU**: Uso atual em **{snap?.CpuTotalLoad ?? 0:F1}%**. A placa-mãe/BIOS atual não expôs a telemetria térmica direta via ACPI/SuperIO.");
+            }
+
+            if (snap?.GpuCoreTemp.HasValue == true)
+            {
+                double gt = snap.GpuCoreTemp.Value;
+                double hs = snap.GpuHotspotTemp ?? gt;
+                double delta = Math.Round(hs - gt, 1);
+                sb.AppendLine($"- **GPU**: Núcleo a **{gt:F1} °C** | Hotspot a **{hs:F1} °C** (Delta térmico: **{delta:F1} °C** — {(delta > 20 ? "acima de 20 °C indica necessidade de revisão de pasta/thermal pads" : "excelente dissipação térmica")}).");
+            }
+            return sb.ToString().Trim();
         }
 
         if (q.Contains("fps") || q.Contains("trav") || q.Contains("stutter") || q.Contains("lag") || q.Contains("jogo") || q.Contains("game") || q.Contains("otimiz"))
         {
-            matchedTopic = true;
-            sb.AppendLine("- Na **Central de Otimização**, salve seu **Perfil Atual** antes de aplicar o perfil **Conservador** ou **Equilibrado** para poder voltar quando quiser.");
-            if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 80)
-                sb.AppendLine($"- **RAM alta ({ramUsagePercent.Value:F0}%)**: Feche abas de navegador e apps em segundo plano antes de jogar para evitar travamentos por paginação em disco.");
-            sb.AppendLine("- No **Laboratório de Desempenho**, selecione o jogo instalado ou em execução para medir FPS médio, 1% Low e estabilidade de frametime.");
+            sb.AppendLine($"### Recomendação de Desempenho e FPS");
+            sb.AppendLine($"Analisei seu sistema agora (**CPU em {snap?.CpuTotalLoad ?? 0:F1}%**, **GPU a {gpuTempBrief}**, **RAM em {ramBrief}**):");
+            sb.AppendLine("1. **Central de Otimização**: Antes de aplicar os perfis **Conservador** ou **Equilibrado**, clique em **Salvar Perfil Atual** para poder voltar às suas configurações originais quando quiser.");
+            if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 65)
+            {
+                sb.AppendLine($"2. **Alívio de Memória RAM ({ramBrief})**: Seu consumo de RAM está considerável. Feche navegadores ou aplicativos pesados em segundo plano na aba **Processos** antes de abrir o jogo.");
+            }
+            sb.AppendLine("3. **Modo Jogo e PresentMon**: Na **Central de Jogos**, ative o **Modo Jogo Reversível** e meça a estabilidade de quadros (1% Low) no **Laboratório de Desempenho**.");
             if (!string.IsNullOrWhiteSpace(favoriteGames))
-                sb.AppendLine($"- Para seus jogos favoritos ({favoriteGames}), priorize drivers de GPU atualizados na **Central de Drivers** e cabo Ethernet no **Laboratório de Rede**.");
+            {
+                sb.AppendLine($"4. **Foco nos seus jogos ({favoriteGames})**: Mantenha o driver de vídeo atualizado na **Central de Drivers**.");
+            }
+            return sb.ToString().Trim();
         }
 
         if (q.Contains("rede") || q.Contains("ping") || q.Contains("internet") || q.Contains("wifi") || q.Contains("wi-fi") || q.Contains("dns") || q.Contains("pacote"))
         {
-            matchedTopic = true;
-            sb.AppendLine("- Execute o **Laboratório de Rede** para comparar ICMP, Handshake TCP, resolução DNS e velocidade real de download.");
-            sb.AppendLine("- Se o jitter estiver acima de 10 ms em Wi-Fi, teste via cabo Ethernet ou banda 5 GHz para estabilizar partidas online.");
+            sb.AppendLine("### Diagnóstico de Rede e Latência");
+            sb.AppendLine("- Acesse o **Laboratório de Rede** para medir latência ICMP, Handshake TCP, tempo de resolução DNS (Cloudflare 1.1.1.1 / Google 8.8.8.8) e velocidade real de download.");
+            sb.AppendLine("- Para jogos competitivos, prefira conexão via **cabo Ethernet** ou Wi-Fi 5 GHz/6 GHz para manter o jitter abaixo de 5 ms.");
+            return sb.ToString().Trim();
         }
 
         if (q.Contains("driver") || q.Contains("atualiz"))
         {
-            matchedTopic = true;
-            sb.AppendLine("- Abra a **Central de Drivers** e clique em **Verificar Versão Oficial** para checar atualizações WHQL disponíveis e links oficiais de NVIDIA, AMD, Intel e Realtek.");
+            sb.AppendLine("### Verificação de Drivers");
+            sb.AppendLine("- Na **Central de Drivers**, você encontra a **Versão Instalada** de cada componente do seu PC comparada com o status WHQL.");
+            sb.AppendLine("- Clique em **Verificar Versão Oficial** para consultar atualizações pelo Windows Update / Winget ou abrir diretamente a página oficial da NVIDIA, AMD, Intel ou Realtek.");
+            return sb.ToString().Trim();
         }
 
         if (q.Contains("ram") || q.Contains("mem") || q.Contains("disco") || q.Contains("limp") || q.Contains("lento") || q.Contains("inicia"))
         {
-            matchedTopic = true;
-            sb.AppendLine("- Use o **Limpar PC** para remover arquivos temporários e caches seguros do usuário (funciona mesmo sem Administrador).");
-            sb.AppendLine("- Revise programas que iniciam junto com o Windows em **Inicialização** para reduzir o uso de RAM no boot.");
+            sb.AppendLine($"### Análise de Memória e Armazenamento");
+            sb.AppendLine($"- **Uso atual de RAM**: **{ramBrief}**.");
+            sb.AppendLine("- Utilize a aba **Limpar PC** para remover caches temporários com segurança.");
+            sb.AppendLine("- Na aba **Inicialização**, desative aplicativos desnecessários que iniciam junto com o Windows para liberar memória logo ao ligar o computador.");
+            return sb.ToString().Trim();
         }
 
-        if (!matchedTopic)
+        // Conversational response for any other question
+        sb.AppendLine($"Entendi sua mensagem sobre **\"{question.Trim()}\"**.");
+        sb.AppendLine();
+        sb.AppendLine($"Com base na telemetria em tempo real do seu PC agora (**CPU: {snap?.CpuTotalLoad ?? 0:F1}%**, **GPU: {gpuTempBrief}**, **RAM: {ramBrief}**):");
+        if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 75)
         {
-            if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 80)
-                sb.AppendLine($"- Sua RAM está em **{ramUsagePercent.Value:F0}%**. Fechar programas em segundo plano trará alívio imediato.");
-            if (snap?.CpuTotalLoad.HasValue == true && snap.CpuTotalLoad.Value >= 85)
-                sb.AppendLine($"- Sua CPU está com **{snap.CpuTotalLoad.Value:F0}%** de carga. Confira o **Monitor de Processos** para identificar o aplicativo consumindo recursos.");
-            sb.AppendLine("- Para otimização segura com reversão garantida, use a **Central de Otimização** (com backup do Perfil Atual).");
-            sb.AppendLine("- Você pode perguntar especificamente sobre **temperatura**, **quedas de FPS**, **rede/ping**, **drivers** ou **uso de memória/disco**.");
+            sb.AppendLine($"- Sua **Memória RAM** está em **{ramUsagePercent.Value:F0}%** de uso. Recomendo verificar a aba **Processos** ou usar o **Limpar PC**.");
         }
+        else
+        {
+            sb.AppendLine("- Os recursos principais do seu sistema estão estáveis e sem sobrecarga crítica no momento.");
+        }
+        sb.AppendLine("- Se quiser otimizar para jogos com total segurança, salve seu **Perfil Atual** na **Central de Otimização** e aplique o perfil **Equilibrado**.");
+        sb.AppendLine("- Me diga se quiser que eu aprofunde em **FPS/Jogos**, **Temperaturas**, **Rede/Ping**, **Memória RAM** ou **Drivers**!");
 
         return sb.ToString().Trim();
     }

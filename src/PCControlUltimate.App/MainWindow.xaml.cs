@@ -62,6 +62,25 @@ public partial class MainWindow : Window
                 }
             };
 
+            // Open any target="_blank" or window.open external link in the user's default Windows browser
+            AppWebView.CoreWebView2.NewWindowRequested += (_, args) =>
+            {
+                args.Handled = true;
+                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var externalUri) &&
+                    (string.Equals(externalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(externalUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(externalUri.AbsoluteUri)
+                        {
+                            UseShellExecute = true
+                        });
+                    }
+                    catch { }
+                }
+            };
+
             // Inject the short-lived DPAPI-backed agent session token and runtime mode before React modules execute.
             string tokenLiteral = JsonSerializer.Serialize(_agentSessionToken);
             string portableLiteral = AppRuntimePaths.IsPortable ? "true" : "false";

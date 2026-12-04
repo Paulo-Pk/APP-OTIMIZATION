@@ -1523,6 +1523,53 @@ class NativeBridgeService {
   public async deleteScheduledTask(taskId: string) {
     return this.postJson<{ success: boolean; message: string }>('/api/scheduler/delete', { taskId });
   }
+
+  public async resolveGameCover(title: string, appId?: string): Promise<string> {
+    const safeTitle = (title || '').trim();
+    const safeAppId = (appId || '').trim();
+    if (!safeTitle && !safeAppId) return '';
+
+    const qs = `title=${encodeURIComponent(safeTitle)}${safeAppId ? `&appId=${encodeURIComponent(safeAppId)}` : ''}`;
+
+    // 1. Try local Windows agent first if connected (reads local Steam librarycache or Steam storesearch)
+    if (this.agentStatus.isConnected) {
+      try {
+        const localRes = await this.getJson<{ success: boolean; coverImageUrl?: string }>(
+          `/api/games/cover?${qs}`
+        );
+        if (localRes?.success && localRes.coverImageUrl) {
+          return localRes.coverImageUrl;
+        }
+      } catch {
+        // fallback to cloud cover resolver
+      }
+    }
+
+    // 2. Fallback to same-origin or cloud cover resolver
+    const isVirtualDesktopHost =
+      typeof window !== 'undefined' &&
+      window.location.hostname.toLowerCase() === 'app.pccontrol.local';
+    const cloudBase = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+    const candidateUrls = isVirtualDesktopHost
+      ? [`${cloudBase}/api/games/cover?${qs}`]
+      : [`/api/games/cover?${qs}`, `${cloudBase}/api/games/cover?${qs}`];
+
+    for (const url of candidateUrls) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.success && data.coverImageUrl) {
+            return String(data.coverImageUrl);
+          }
+        }
+      } catch {
+        // try next
+      }
+    }
+
+    return '';
+  }
 }
 
 export const nativeBridge = new NativeBridgeService();

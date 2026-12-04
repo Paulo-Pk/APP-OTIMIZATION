@@ -310,7 +310,7 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                             cpuPower ??= sensor.Value;
                         }
                     }
-                    else if (hardware.HardwareType is HardwareType.Motherboard or HardwareType.SuperIO or HardwareType.EmbeddedController)
+                    else if (hardware.HardwareType is HardwareType.Motherboard or HardwareType.SuperIO or HardwareType.EmbeddedController or HardwareType.Cooler)
                     {
                         // When Windows 11 HVCI / Memory Integrity or standard user mode blocks direct CPU MSR temperature sensors,
                         // many boards and notebooks expose the CPU socket/package/PECI/TMPIN/EC sensor on Motherboard/SuperIO/EC nodes.
@@ -846,6 +846,41 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
             catch { }
         }
 
+        // Fallback 6: External WMI Hardware Monitor namespaces (root\LibreHardwareMonitor, root\OpenHardwareMonitor) if active
+        if (!bestTempC.HasValue)
+        {
+            foreach (string ns in new[] { @"root\LibreHardwareMonitor", @"root\OpenHardwareMonitor" })
+            {
+                try
+                {
+                    using var searcher = new ManagementObjectSearcher(
+                        ns,
+                        "SELECT Name, Value, Identifier FROM Sensor WHERE SensorType = 'Temperature'");
+                    using var collection = searcher.Get();
+                    foreach (ManagementBaseObject obj in collection)
+                    {
+                        string sName = obj["Name"]?.ToString() ?? string.Empty;
+                        string sId = obj["Identifier"]?.ToString() ?? string.Empty;
+                        if ((sId.Contains("cpu", StringComparison.OrdinalIgnoreCase) ||
+                             sName.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
+                             sName.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
+                             sName.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                             sName.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                             sName.Contains("Core", StringComparison.OrdinalIgnoreCase)) &&
+                            !sId.Contains("gpu", StringComparison.OrdinalIgnoreCase) &&
+                            obj["Value"] != null &&
+                            float.TryParse(obj["Value"].ToString(), out float extVal) &&
+                            extVal is >= 15f and <= 115f)
+                        {
+                            ConsiderCelsius(extVal);
+                        }
+                    }
+                    if (bestTempC.HasValue) break;
+                }
+                catch { }
+            }
+        }
+
         _cachedWmiCpuTempC = bestTempC;
         return _cachedWmiCpuTempC;
     }
@@ -1199,9 +1234,15 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
 
     private static void AddHardwareTree(IHardware hardware, List<IHardware> destination)
     {
+        try
+        {
+            hardware.Update();
+        }
+        catch { }
+
         destination.Add(hardware);
-        // Some CPU/GPU sensor groups are exposed as child hardware nodes by LHM.
-        // Visit them explicitly; reading only the root node silently misses valid temperatures/clocks.
+        // Some CPU/GPU/SuperIO sensor groups are exposed as child hardware nodes by LHM.
+        // Update the parent first and visit children explicitly so SuperIO/EC sensors are populated.
         foreach (var child in hardware.SubHardware)
             AddHardwareTree(child, destination);
     }

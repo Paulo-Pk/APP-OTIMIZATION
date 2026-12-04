@@ -424,33 +424,84 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setIsSigningIn(false);
   };
 
+  const pollCloudDesktopSession = async (
+    state: string
+  ): Promise<{
+    status: 'pending' | 'completed' | 'expired';
+    idToken?: string | null;
+    accessToken?: string | null;
+  }> => {
+    try {
+      const res = await fetch(
+        `${AUTHORIZED_BRIDGE_BASE}/api/auth/desktop-session/poll?state=${encodeURIComponent(state)}`
+      );
+      if (!res.ok) return { status: 'pending' };
+      const data = await res.json();
+      if (data?.status === 'completed') {
+        return {
+          status: 'completed',
+          idToken: data.idToken || null,
+          accessToken: data.accessToken || null,
+        };
+      }
+      return { status: 'pending' };
+    } catch {
+      return { status: 'pending' };
+    }
+  };
+
   const runDesktopLoopbackFlow = async (): Promise<boolean> => {
     setIsProfileModalOpen(true);
     const startRes = await nativeBridge.startDesktopGoogleAuth(AUTHORIZED_BRIDGE_BASE);
-    if (!startRes.success || !startRes.state) {
-      const manualRelayUrl = `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=web_relay&port=52194`;
-      setDesktopAuthLaunchUrl(manualRelayUrl);
-      setAuthError(
-        'Conclua o login clicando em "Abrir Login no Navegador" abaixo e depois cole o Código de Login.'
-      );
-      return false;
-    }
 
-    const safeLaunchUrl = normalizeBridgeLaunchUrl(startRes.launchUrl);
+    const activeState =
+      startRes.success && startRes.state
+        ? startRes.state
+        : `cloud_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    const safeLaunchUrl =
+      startRes.success && startRes.launchUrl
+        ? normalizeBridgeLaunchUrl(startRes.launchUrl)
+        : `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=${encodeURIComponent(activeState)}&port=52194`;
+
     setDesktopAuthLaunchUrl(safeLaunchUrl);
+
+    // If startDesktopGoogleAuth didn't already launch the browser via the Windows agent, open a new tab
+    if (!startRes.success && typeof window !== 'undefined') {
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = safeLaunchUrl;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+      } catch {
+        // user can click the button in the modal
+      }
+    }
 
     for (let attempt = 0; attempt < 120; attempt++) {
       if (desktopAuthCancelledRef.current) return false;
       await new Promise((resolve) => setTimeout(resolve, 1500));
       if (desktopAuthCancelledRef.current) return false;
 
-      const poll = await nativeBridge.pollDesktopGoogleAuth(startRes.state);
-      if (poll.status === 'expired') {
-        setAuthError('A sessão de login pelo navegador expirou. Clique em "Entrar com Google" novamente.');
-        return false;
+      // 1. Check Cloud Relay first (works even if Chrome PNA blocks 127.0.0.1 or user is on an older .EXE)
+      const cloudPoll = await pollCloudDesktopSession(activeState);
+      if (cloudPoll.status === 'completed') {
+        return await completeGoogleAuthWithTokens(cloudPoll.idToken, cloudPoll.accessToken);
       }
-      if (poll.status === 'completed') {
-        return await completeGoogleAuthWithTokens(poll.idToken, poll.accessToken);
+
+      // 2. Also check local Windows agent loopback if session was registered there
+      if (startRes.success && startRes.state) {
+        const poll = await nativeBridge.pollDesktopGoogleAuth(startRes.state);
+        if (poll.status === 'expired') {
+          setAuthError('A sessão de login pelo navegador expirou. Clique em "Entrar com Google" novamente.');
+          return false;
+        }
+        if (poll.status === 'completed') {
+          return await completeGoogleAuthWithTokens(poll.idToken, poll.accessToken);
+        }
       }
     }
 
@@ -481,25 +532,8 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return false;
       }
 
-      // If popup sign-in was blocked by unauthorized domain (e.g. localhost) or iframe cookie partitioning,
-      // open UserProfileModal and activate the top-level browser bridge + manual code fallback automatically.
-      setIsProfileModalOpen(true);
-      if (nativeBridge.getStatus().isConnected) {
-        return await runDesktopLoopbackFlow();
-      }
-
-      const relayUrl = `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=web_relay&port=52194`;
-      setDesktopAuthLaunchUrl(relayUrl);
-      if (code.includes('auth/unauthorized-domain')) {
-        setAuthError(
-          'Domínio local detectado. Clique em "Abrir Login Google em Nova Guia" abaixo para autenticar no domínio autorizado e sincronizar.'
-        );
-      } else {
-        setAuthError(
-          'O navegador bloqueou o pop-up direto. Clique em "Abrir Login Google em Nova Guia" abaixo ou cole o Código de Login.'
-        );
-      }
-      return false;
+      // Automatically transition to the authorized bridge + cloud/local polling flow
+      return await runDesktopLoopbackFlow();
     } finally {
       setIsSigningIn(false);
     }
