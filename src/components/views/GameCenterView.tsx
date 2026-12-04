@@ -29,6 +29,70 @@ type GameCenterSubTab = 'library' | 'gamemode';
 
 const read = (obj: any, key: string) => obj?.[key] ?? obj?.[key.charAt(0).toUpperCase() + key.slice(1)];
 
+function buildCoverFallbackList(coverImage: string): string[] {
+  if (!coverImage) return [];
+  const urls = [coverImage];
+  const steamMatch = coverImage.match(/\/steam\/apps\/(\d+)\//i);
+  if (steamMatch) {
+    const appId = steamMatch[1];
+    const candidates = [
+      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`,
+      `https://cdn.akamai.steamstatic.com/steam/apps/${appId}/header.jpg`,
+      `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`,
+      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/capsule_616x353.jpg`,
+    ];
+    for (const c of candidates) {
+      if (!urls.includes(c)) urls.push(c);
+    }
+  }
+  return urls;
+}
+
+const GameCoverArtwork: React.FC<{ title: string; platform: string; coverImage: string }> = ({
+  title,
+  platform,
+  coverImage,
+}) => {
+  const candidates = buildCoverFallbackList(coverImage);
+  const [urlIndex, setUrlIndex] = useState(0);
+
+  useEffect(() => {
+    setUrlIndex(0);
+  }, [coverImage]);
+
+  const currentUrl = candidates[urlIndex];
+  const initials = title
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
+
+  if (currentUrl) {
+    return (
+      <img
+        src={currentUrl}
+        alt={title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setUrlIndex((i) => i + 1)}
+        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+      />
+    );
+  }
+
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#231842] via-[#12182b] to-[#0a0f1d] px-4 text-center">
+      <div className="w-12 h-12 rounded-xl bg-purple-500/15 border border-purple-400/30 flex items-center justify-center text-base font-black text-purple-200 tracking-wider">
+        {initials || <Gamepad2 className="w-6 h-6 text-purple-300" />}
+      </div>
+      <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-widest truncate max-w-full">
+        {platform}
+      </span>
+    </div>
+  );
+};
+
 export const GameCenterView: React.FC<GameCenterViewProps> = ({
   games,
   onOpenProfileModal,
@@ -283,14 +347,12 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
                 className="rounded-xl overflow-hidden border transition-all flex flex-col justify-between bg-[#0f121b] border-slate-800 hover:border-purple-600/40"
               >
                 <div className="relative h-40 bg-slate-900 overflow-hidden group">
-                  {game.coverImage ? (
-                    <img src={game.coverImage} alt={game.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#21163b] via-[#111827] to-[#0b1020]">
-                      <Gamepad2 className="w-14 h-14 text-purple-300/80" />
-                    </div>
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#0f121b] via-transparent to-black/60" />
+                  <GameCoverArtwork
+                    title={game.title}
+                    platform={game.platform}
+                    coverImage={game.coverImage}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0f121b] via-transparent to-black/50 pointer-events-none" />
 
                   <div className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/70 backdrop-blur-md text-[10px] font-bold text-slate-300 border border-slate-700/60 uppercase">
                     {game.platform}

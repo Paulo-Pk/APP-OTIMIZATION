@@ -78,7 +78,11 @@ export default function App() {
 }
 
 const MANUAL_GAMES_STORAGE_KEY = 'pc_control_manual_games_v1';
+const DETECTED_GAMES_STORAGE_KEY = 'pc_control_detected_games_v1';
 const BASELINE_PROFILE_STORAGE_KEY = 'pc_control_baseline_profile_v1';
+
+const DLC_OR_NON_GAME_REGEX =
+  /\b(dlcs?|season\s*pass|passe\s*de\s*temporada|battle\s*pass|passe\s*de\s*batalha|expansions?(?:\s*pass|\s*pack)?|expans[aã]o|expans[oõ]es|add[\s-]?ons?|complementos?|conte[uú]do\s*adicional|content\s*packs?|texture\s*packs?|hd\s*textures?|high[\s-]?res(?:olution)?\s*textures?|soundtracks?|original\s*soundtrack|trilha\s*sonora|ost|supporter\s*packs?|upgrade\s*packs?|deluxe\s*upgrade|cosmetic\s*packs?|bonus\s*content|art\s*books?|artbook|map\s*packs?|character\s*packs?|character\s*pass|fighters?\s*pass|year\s*\d+\s*pass|mission\s*packs?|story\s*packs?|starter\s*packs?|stuff\s*packs?|game\s*packs?|skin\s*packs?|weapon\s*packs?|voice\s*packs?|language\s*packs?|pacotes?(?:\s+de)?|pre[\s-]?order|demos?|playtests?|public\s*test|test\s*servers?|test\s*application|dedicated\s*servers?|server\s*tools?|workshop\s*tools?|mod(?:ding)?\s*tools?|creation\s*kit|sdk|editors?|redistributables?|runtimes?|proton(?:\s*experimental|\s*hotfix|\s*\d+)?|steamworks\s*common|anti[\s-]?cheat|riot\s*vanguard|battleye|punkbuster|unreal\s*engine)\b/i;
 
 export interface BaselineProfileSnapshot {
   capturedAt: string;
@@ -130,7 +134,16 @@ function PCControlMainApp() {
       isUndeterminable: true,
     }))
   );
-  const [games, setGames] = useState<GameProfile[]>([]);
+  const [games, setGames] = useState<GameProfile[]>(() => {
+    try {
+      const saved = localStorage.getItem(DETECTED_GAMES_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((g: GameProfile) => g?.title && !DLC_OR_NON_GAME_REGEX.test(g.title));
+    } catch {
+      return [];
+    }
+  });
   const [manualGames, setManualGames] = useState<GameProfile[]>(() => {
     try {
       const saved = localStorage.getItem(MANUAL_GAMES_STORAGE_KEY);
@@ -315,11 +328,10 @@ function PCControlMainApp() {
       }
     });
 
-    // Re-check authentication periodically so the UI recovers when the
-    // Windows agent starts, stops, or restarts after the app has opened.
+    // Re-check authentication periodically without overloading the local agent.
     const connectionInterval = setInterval(() => {
       void nativeBridge.checkConnection();
-    }, 5000);
+    }, 8000);
 
     let telemetryRefreshInFlight = false;
     const interval = setInterval(async () => {
@@ -370,8 +382,8 @@ function PCControlMainApp() {
       } finally {
         telemetryRefreshInFlight = false;
       }
-    // Atualiza os sensores reais a cada segundo, sem sobrepor consultas lentas.
-    }, 1000);
+    // Atualiza os sensores reais a cada 1,5 segundo, sem sobrepor consultas lentas.
+    }, 1500);
 
     return () => {
       unsubscribe();
@@ -388,25 +400,36 @@ function PCControlMainApp() {
     }
   }, [manualGames]);
 
-  const refreshInstalledGames = useCallback(async () => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(DETECTED_GAMES_STORAGE_KEY, JSON.stringify(games));
+    } catch {
+      // ignore storage errors
+    }
+  }, [games]);
+
+  const refreshInstalledGames = useCallback(async (force = false) => {
     if (!nativeBridge.getStatus().isConnected) {
-      setGames([]);
       return;
     }
     if (gameDiscoveryInFlight.current) return;
     gameDiscoveryInFlight.current = true;
     setIsScanningGames(true);
     try {
-      const found = await nativeBridge.discoverInstalledGames();
+      const found = await nativeBridge.discoverInstalledGames(force);
       if (!found) return;
       const mapped: GameProfile[] = found
-        .filter((game) => game.isInstalled && game.title && !/\b(dlcs?|expansions?(?:\s+pack)?|season\s+pass|add[- ]?ons?|content\s+pack|soundtracks?|original\s+soundtrack|ost|supporter\s+pack|upgrade\s+pack|cosmetic\s+pack|bonus\s+content|artbook|demo|playtest|dedicated\s+server|server\s+tools|workshop\s+tools|test\s+server|public\s+test|test\s+application|sdk|editor|mod\s+tools|redistributables?|runtimes?)\b/i.test(game.title))
+        .filter((game) => game.isInstalled && game.title && !DLC_OR_NON_GAME_REGEX.test(game.title))
         .map((game, index) => ({
           id: `installed-${game.launcher.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${game.appId || index}`,
           title: game.title,
           platform: normalizeLauncherPlatform(game.launcher),
           executablePath: game.executablePath || game.installLocation || '',
-          coverImage: game.launcher === 'Steam' && /^\d+$/.test(game.appId) ? `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_600x900.jpg` : '',
+          coverImage:
+            game.coverImageUrl ||
+            (game.launcher === 'Steam' && /^\d+$/.test(game.appId)
+              ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appId}/header.jpg`
+              : ''),
           processPriority: 'Normal',
           cpuAffinity: 'Todos',
           gpuPreference: 'Alto Desempenho',
@@ -420,6 +443,7 @@ function PCControlMainApp() {
         if (!existing) return detected;
         return {
           ...detected,
+          coverImage: detected.coverImage || existing.coverImage,
           processPriority: existing.processPriority,
           cpuAffinity: existing.cpuAffinity,
           gpuPreference: existing.gpuPreference,
@@ -441,14 +465,10 @@ function PCControlMainApp() {
 
   useEffect(() => {
     if (!agentStatus.isConnected) {
-      setGames([]);
+      // Preserve last known installed games across brief reconnects instead of wiping the library.
       return;
     }
-    void refreshInstalledGames();
-    const discoveryInterval = setInterval(() => void refreshInstalledGames(), 60000);
-    return () => {
-      clearInterval(discoveryInterval);
-    };
+    void refreshInstalledGames(false);
   }, [agentStatus.isConnected, refreshInstalledGames]);
 
   const allGames = useMemo(() => {
@@ -1166,7 +1186,7 @@ function PCControlMainApp() {
                 games={allGames}
                 onOpenProfileModal={setGameProfileToEdit}
                 isScanningGames={isScanningGames}
-                onRefreshGames={() => void refreshInstalledGames()}
+                onRefreshGames={() => void refreshInstalledGames(true)}
                 onAddManualGame={handleAddManualGame}
                 onRemoveManualGame={handleRemoveManualGame}
               />
@@ -1220,7 +1240,7 @@ function PCControlMainApp() {
               <GameNetworkAcceleratorView
                 games={allGames}
                 isScanningGames={isScanningGames}
-                onRefreshGames={() => void refreshInstalledGames()}
+                onRefreshGames={() => void refreshInstalledGames(true)}
                 onNavigate={setCurrentTab}
               />
             )}

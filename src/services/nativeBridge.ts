@@ -58,6 +58,8 @@ class NativeBridgeService {
 
   private listeners: ((status: NativeAgentStatus) => void)[] = [];
   private sessionToken: string | null = null;
+  private consecutiveFailures = 0;
+  private checkInFlight: Promise<boolean> | null = null;
 
   constructor() {
     // Allow injection from desktop host WebView2 / WPF host if provided
@@ -135,47 +137,71 @@ class NativeBridgeService {
   }
 
   public async checkConnection(): Promise<boolean> {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1200);
-
-    try {
-      const res = await fetch(`${LOCAL_AGENT_URL}/api/status`, {
-        headers: this.getAuthHeaders(),
-        signal: controller.signal,
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const isAuthenticated = data.isAuthenticated === true;
-
-        // Never report a connected agent until its status endpoint confirms authentication.
-        this.updateStatus({
-          isConnected: isAuthenticated,
-          isAuthenticated,
-          version: data.version || '2.5.0',
-          platform: data.os || 'Windows 10/11 x64',
-          isElevated: data.isElevated === true,
-          isPortable: data.isPortable === true || isPortableMode(),
-          agentUrl: LOCAL_AGENT_URL,
-        });
-        return isAuthenticated;
-      }
-    } catch {
-      // Agent not reachable or its status endpoint did not respond in time.
-    } finally {
-      clearTimeout(timeoutId);
+    if (this.checkInFlight) {
+      return this.checkInFlight;
     }
 
-    this.updateStatus({
-      isConnected: false,
-      isAuthenticated: false,
-      version: null,
-      platform: 'Web / Sandbox (Agente Desconectado)',
-      isElevated: false,
-      isPortable: isPortableMode(),
-      agentUrl: LOCAL_AGENT_URL,
+    const run = async (): Promise<boolean> => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4500);
+
+      try {
+        const res = await fetch(`${LOCAL_AGENT_URL}/api/status`, {
+          headers: this.getAuthHeaders(),
+          signal: controller.signal,
+        });
+
+        if (res.ok) {
+          this.consecutiveFailures = 0;
+          const data = await res.json();
+          const isAuthenticated = data.isAuthenticated === true;
+
+          // Never report a connected agent until its status endpoint confirms authentication.
+          this.updateStatus({
+            isConnected: isAuthenticated,
+            isAuthenticated,
+            version: data.version || '2.5.0',
+            platform: data.os || 'Windows 10/11 x64',
+            isElevated: data.isElevated === true,
+            isPortable: data.isPortable === true || isPortableMode(),
+            agentUrl: LOCAL_AGENT_URL,
+          });
+          return isAuthenticated;
+        }
+
+        // Transient rate-limit or busy status while already connected must NEVER drop the session.
+        if ((res.status === 429 || res.status === 503) && this.agentStatus.isConnected) {
+          return true;
+        }
+      } catch {
+        // Agent momentarily busy or unreachable.
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      // Apply hysteresis when already connected: require 3 consecutive failed probes
+      // before flipping to disconnected so heavy WMI/game scans never flash disconnect banners.
+      this.consecutiveFailures += 1;
+      if (this.agentStatus.isConnected && this.consecutiveFailures < 3) {
+        return true;
+      }
+
+      this.updateStatus({
+        isConnected: false,
+        isAuthenticated: false,
+        version: null,
+        platform: 'Web / Sandbox (Agente Desconectado)',
+        isElevated: false,
+        isPortable: isPortableMode(),
+        agentUrl: LOCAL_AGENT_URL,
+      });
+      return false;
+    };
+
+    this.checkInFlight = run().finally(() => {
+      this.checkInFlight = null;
     });
-    return false;
+    return this.checkInFlight;
   }
 
   public getStatus(): NativeAgentStatus {
@@ -192,6 +218,7 @@ class NativeBridgeService {
         signal: controller.signal,
       });
       if (res.ok) {
+        this.consecutiveFailures = 0;
         const data = await res.json();
         // HardwareSnapshot is serialized by System.Text.Json with PascalCase property names.
         // Normalize it explicitly before passing it to the React presentation model.
@@ -501,7 +528,7 @@ class NativeBridgeService {
     }
   }
 
-  public async discoverInstalledGames(): Promise<Array<{
+  public async discoverInstalledGames(force = false): Promise<Array<{
     title: string;
     launcher: string;
     installLocation: string;
@@ -512,7 +539,10 @@ class NativeBridgeService {
   }> | null> {
     if (!this.agentStatus.isConnected) return null;
     try {
-      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/games/discover`, { headers: this.getAuthHeaders() });
+      const url = force
+        ? `${LOCAL_AGENT_URL}/api/games/discover?force=1`
+        : `${LOCAL_AGENT_URL}/api/games/discover`;
+      const res = await this.fetchWithTimeout(url, { headers: this.getAuthHeaders() });
       if (!res.ok) return null;
       const data = await res.json();
       const rawGames = Array.isArray(data?.games) ? data.games : Array.isArray(data?.Games) ? data.Games : [];

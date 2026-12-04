@@ -57,13 +57,16 @@ public class PrivilegedAgentServer : IDisposable
     private readonly ConcurrentDictionary<string, DesktopGoogleAuthSession> _googleAuthSessions = new(StringComparer.Ordinal);
     private readonly object _lifecycleLock = new();
     private readonly object _rateLimitLock = new();
+    private readonly object _gameCacheLock = new();
+    private IReadOnlyList<InstalledGameEntry>? _cachedDiscoveredGames;
+    private DateTimeOffset _cachedDiscoveredGamesAtUtc = DateTimeOffset.MinValue;
     private LocalhostOAuthTcpBridge? _oauthTcpBridge;
     private CancellationTokenSource? _cts;
     private bool _disposed;
 
     public const int DefaultPort = 52194;
     public const int MaxRequestBodyBytes = 64 * 1024; // 64 KB max payload
-    public const int MaxRequestsPerMinute = 120;
+    public const int MaxRequestsPerMinute = 1200;
     public const string ExpectedLocalClientHeader = "WPF-Native-v2.4";
 
     public int Port { get; }
@@ -512,8 +515,9 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
-            // 4. Rate Limiting
-            if (!CheckRateLimit())
+            // 4. Rate Limiting (exempt lightweight heartbeat/telemetry endpoints so the UI never falsely disconnects)
+            bool isHeartbeatOrTelemetry = req.HttpMethod == "GET" && (path == "/api/status" || path == "/api/telemetry");
+            if (!isHeartbeatOrTelemetry && !CheckRateLimit())
             {
                 WriteAuditLog("RATE_LIMIT", "Too many requests per minute.");
                 await SendJsonAsync(res, new { error = "RATE_LIMIT_EXCEEDED", message = "Request rate limit exceeded." }, 429);
@@ -778,8 +782,36 @@ public class PrivilegedAgentServer : IDisposable
 
             if (path == "/api/games/discover" && req.HttpMethod == "GET")
             {
-                var games = GameNetworkAcceleratorService.DiscoverInstalledGames();
-                await SendJsonAsync(res, new { games, scannedAtUtc = DateTime.UtcNow.ToString("O"), scope = "Supported launcher manifests and registered game catalogs; no full-disk scan." });
+                bool forceRefresh = string.Equals(req.QueryString["force"], "1", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(req.QueryString["force"], "true", StringComparison.OrdinalIgnoreCase);
+
+                IReadOnlyList<InstalledGameEntry>? cached = null;
+                if (!forceRefresh)
+                {
+                    lock (_gameCacheLock)
+                    {
+                        if (_cachedDiscoveredGames != null &&
+                            (DateTimeOffset.UtcNow - _cachedDiscoveredGamesAtUtc) < TimeSpan.FromSeconds(45))
+                        {
+                            cached = _cachedDiscoveredGames;
+                        }
+                    }
+                }
+
+                if (cached != null)
+                {
+                    await SendJsonAsync(res, new { games = cached, cached = true, scannedAtUtc = _cachedDiscoveredGamesAtUtc.ToString("O"), scope = "Supported launcher manifests and registered game catalogs; no full-disk scan." });
+                    return;
+                }
+
+                var rawGames = await Task.Run(() => GameNetworkAcceleratorService.DiscoverInstalledGames(), cancellationToken);
+                var enrichedGames = await GameNetworkAcceleratorService.EnrichGameCoversAsync(rawGames, cancellationToken);
+                lock (_gameCacheLock)
+                {
+                    _cachedDiscoveredGames = enrichedGames;
+                    _cachedDiscoveredGamesAtUtc = DateTimeOffset.UtcNow;
+                }
+                await SendJsonAsync(res, new { games = enrichedGames, cached = false, scannedAtUtc = DateTime.UtcNow.ToString("O"), scope = "Supported launcher manifests and registered game catalogs; no full-disk scan." });
                 return;
             }
 
