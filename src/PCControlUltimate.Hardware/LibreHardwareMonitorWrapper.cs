@@ -56,6 +56,7 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
             IsGpuEnabled = true,
             IsMemoryEnabled = true,
             IsMotherboardEnabled = true,
+            IsControllerEnabled = true,
             IsStorageEnabled = true,
             IsNetworkEnabled = false
         };
@@ -243,7 +244,10 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
 
                 foreach (var sensor in hardware.Sensors)
                 {
-                    bool hasValidReading = sensor.Value.HasValue && !float.IsNaN(sensor.Value.Value) && !float.IsInfinity(sensor.Value.Value);
+                    bool hasValidReading = sensor.Value.HasValue &&
+                        !float.IsNaN(sensor.Value.Value) &&
+                        !float.IsInfinity(sensor.Value.Value) &&
+                        (sensor.SensorType != SensorType.Temperature || (sensor.Value.Value > 0f && sensor.Value.Value <= 130f));
                     var status = hasValidReading
                         ? SensorReadingStatus.Available
                         : SensorReadingStatus.ReadingUnavailable;
@@ -306,28 +310,29 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                             cpuPower ??= sensor.Value;
                         }
                     }
-                    else if (hardware.HardwareType is HardwareType.Motherboard or HardwareType.SuperIO)
+                    else if (hardware.HardwareType is HardwareType.Motherboard or HardwareType.SuperIO or HardwareType.EmbeddedController)
                     {
-                        // When Windows 11 HVCI / Memory Integrity blocks direct CPU MSR temperature sensors,
-                        // many boards expose the real CPU socket/package/PECI/TMPIN0 sensor on the Motherboard/SuperIO node.
+                        // When Windows 11 HVCI / Memory Integrity or standard user mode blocks direct CPU MSR temperature sensors,
+                        // many boards and notebooks expose the CPU socket/package/PECI/TMPIN/EC sensor on Motherboard/SuperIO/EC nodes.
                         if (sensor.SensorType == SensorType.Temperature && sensor.Value is >= 10f and <= 115f &&
                             !sensor.Name.Contains("GPU", StringComparison.OrdinalIgnoreCase) &&
                             !sensor.Name.Contains("VRM", StringComparison.OrdinalIgnoreCase) &&
                             !sensor.Name.Contains("Chipset", StringComparison.OrdinalIgnoreCase) &&
-                            !sensor.Name.Contains("PCH", StringComparison.OrdinalIgnoreCase) &&
-                            (sensor.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Contains("Socket", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Contains("PECI", StringComparison.OrdinalIgnoreCase) ||
-                             sensor.Name.Equals("TMPIN0", StringComparison.OrdinalIgnoreCase)))
+                            !sensor.Name.Contains("PCH", StringComparison.OrdinalIgnoreCase))
                         {
-                            int motherboardCpuTempPriority = sensor.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
-                                                             sensor.Name.Contains("PECI", StringComparison.OrdinalIgnoreCase) ||
-                                                             sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase)
-                                ? 12
-                                : 5;
+                            int motherboardCpuTempPriority =
+                                (sensor.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
+                                 sensor.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
+                                 sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                                 sensor.Name.Contains("PECI", StringComparison.OrdinalIgnoreCase) ||
+                                 sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                                 sensor.Name.Contains("Socket", StringComparison.OrdinalIgnoreCase))
+                                    ? 15
+                                    : (sensor.Name.StartsWith("TMPIN", StringComparison.OrdinalIgnoreCase) ||
+                                       sensor.Name.Contains("Temperature #1", StringComparison.OrdinalIgnoreCase) ||
+                                       sensor.Name.Contains("System", StringComparison.OrdinalIgnoreCase))
+                                        ? 6
+                                        : 3;
                             if (cpuTemp is null || motherboardCpuTempPriority > cpuTempPriority)
                             {
                                 cpuTemp = sensor.Value;
@@ -583,10 +588,10 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                 cpuClock = TryGetWmiCpuCurrentClockMhz();
             }
 
-            if (!cpuTemp.HasValue)
+            if (!cpuTemp.HasValue || cpuTemp.Value <= 0f)
             {
                 cpuTemp = TryGetWmiCpuTemperatureC();
-                if (cpuTemp.HasValue)
+                if (cpuTemp.HasValue && cpuTemp.Value > 0f)
                 {
                     sensorList.Add(new SensorDataPoint(
                         "/wmi/cpu/temperature",
@@ -599,6 +604,38 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                         SensorReadingStatus.Available
                     ));
                 }
+            }
+
+            // Notebook / APU SoC On-Die Fallback:
+            // On Windows 11 notebooks with HVCI / Memory Integrity or standard user privileges, MSR Ring-0 access is blocked
+            // and many OEM BIOSes hide ACPI ThermalZone counters. However, the integrated GPU (Intel UHD/Iris/Arc or AMD Radeon iGPU)
+            // sits on the exact same processor silicon die as the CPU cores and exposes its temperature in User-Mode via D3DKMT.
+            if (!cpuTemp.HasValue || cpuTemp.Value <= 0f)
+            {
+                var apuOnDieAdapter = gpuAdapters.FirstOrDefault(a =>
+                    (a.CoreTempC is > 10f and <= 115f || a.HotspotTempC is > 10f and <= 115f) &&
+                    IsIntegratedGpuName(a.Model));
+
+                float? onDieTemp = apuOnDieAdapter?.CoreTempC ?? apuOnDieAdapter?.HotspotTempC;
+                if (onDieTemp is > 10f and <= 115f)
+                {
+                    cpuTemp = (float)Math.Round(onDieTemp.Value, 1);
+                    sensorList.Add(new SensorDataPoint(
+                        "/apu/cpu/temperature",
+                        "CPU Package / APU Die (D3D SoC Sensor)",
+                        "Cpu",
+                        "Temperature",
+                        cpuTemp,
+                        "°C",
+                        true,
+                        SensorReadingStatus.Available
+                    ));
+                }
+            }
+
+            if (cpuTemp.HasValue && cpuTemp.Value <= 0f)
+            {
+                cpuTemp = null;
             }
 
             if (!cpuLoad.HasValue)
@@ -703,15 +740,17 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
         _lastWmiCpuTempProbeUtc = DateTime.UtcNow;
         float? bestTempC = null;
 
-        void ConsiderCelsius(float celsius)
+        void ConsiderCelsius(float? candidateCelsius)
         {
-            if (celsius is >= 15f and <= 115f && (!bestTempC.HasValue || celsius > bestTempC.Value))
+            if (candidateCelsius.HasValue &&
+                candidateCelsius.Value is >= 15f and <= 115f &&
+                (!bestTempC.HasValue || candidateCelsius.Value > bestTempC.Value))
             {
-                bestTempC = (float)Math.Round(celsius, 1);
+                bestTempC = (float)Math.Round(candidateCelsius.Value, 1);
             }
         }
 
-        // Fallback 1 (Zero-Admin): Windows Formatted Thermal Zone Information (HighPrecisionTemperature in 0.1K & Temperature in K)
+        // Fallback 1 (Zero-Admin): Windows Formatted Thermal Zone Information (checks BOTH HighPrecisionTemperature and Temperature)
         try
         {
             using var searcher = new ManagementObjectSearcher(
@@ -721,16 +760,14 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
             foreach (ManagementBaseObject obj in collection)
             {
                 if (obj["HighPrecisionTemperature"] != null &&
-                    float.TryParse(obj["HighPrecisionTemperature"].ToString(), out float hpTenthsKelvin) &&
-                    hpTenthsKelvin > 2500f)
+                    float.TryParse(obj["HighPrecisionTemperature"].ToString(), out float hpRaw))
                 {
-                    ConsiderCelsius((hpTenthsKelvin / 10f) - 273.15f);
+                    ConsiderCelsius(NormalizeThermalZoneValueToCelsius(hpRaw));
                 }
-                else if (obj["Temperature"] != null &&
-                         float.TryParse(obj["Temperature"].ToString(), out float rawKelvin) &&
-                         rawKelvin > 250f)
+                if (obj["Temperature"] != null &&
+                    float.TryParse(obj["Temperature"].ToString(), out float tempRaw))
                 {
-                    ConsiderCelsius(rawKelvin - 273.15f);
+                    ConsiderCelsius(NormalizeThermalZoneValueToCelsius(tempRaw));
                 }
             }
         }
@@ -748,23 +785,27 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                 foreach (ManagementBaseObject obj in collection)
                 {
                     if (obj["HighPrecisionTemperature"] != null &&
-                        float.TryParse(obj["HighPrecisionTemperature"].ToString(), out float hpTenthsKelvin) &&
-                        hpTenthsKelvin > 2500f)
+                        float.TryParse(obj["HighPrecisionTemperature"].ToString(), out float hpRaw))
                     {
-                        ConsiderCelsius((hpTenthsKelvin / 10f) - 273.15f);
+                        ConsiderCelsius(NormalizeThermalZoneValueToCelsius(hpRaw));
                     }
-                    else if (obj["Temperature"] != null &&
-                             float.TryParse(obj["Temperature"].ToString(), out float rawKelvin) &&
-                             rawKelvin > 250f)
+                    if (obj["Temperature"] != null &&
+                        float.TryParse(obj["Temperature"].ToString(), out float tempRaw))
                     {
-                        ConsiderCelsius(rawKelvin - 273.15f);
+                        ConsiderCelsius(NormalizeThermalZoneValueToCelsius(tempRaw));
                     }
                 }
             }
             catch { }
         }
 
-        // Fallback 3 (Admin): ACPI Thermal Zone via root\WMI (tenths of Kelvin)
+        // Fallback 3 (Zero-Admin): Win32 PDH Native Thermal Zone Performance Counters (works even when WMI ThermalZone provider is empty)
+        if (!bestTempC.HasValue)
+        {
+            ConsiderCelsius(TryReadPdhThermalZoneTemperatureC());
+        }
+
+        // Fallback 4 (Admin / WMI ACPI): ACPI Thermal Zone via root\WMI (tenths of Kelvin)
         if (!bestTempC.HasValue)
         {
             try
@@ -774,17 +815,16 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                 foreach (ManagementBaseObject obj in collection)
                 {
                     if (obj["CurrentTemperature"] != null &&
-                        float.TryParse(obj["CurrentTemperature"].ToString(), out float rawTenthsKelvin) &&
-                        rawTenthsKelvin > 2500f)
+                        float.TryParse(obj["CurrentTemperature"].ToString(), out float rawTenthsKelvin))
                     {
-                        ConsiderCelsius((rawTenthsKelvin / 10f) - 273.15f);
+                        ConsiderCelsius(NormalizeThermalZoneValueToCelsius(rawTenthsKelvin));
                     }
                 }
             }
             catch { }
         }
 
-        // Fallback 4 (Zero-Admin): SMBIOS/WMI Win32_TemperatureProbe (tenths of °C)
+        // Fallback 5 (Zero-Admin): SMBIOS/WMI Win32_TemperatureProbe (tenths of °C or direct °C)
         if (!bestTempC.HasValue)
         {
             try
@@ -794,10 +834,12 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                 foreach (ManagementBaseObject obj in collection)
                 {
                     if (obj["CurrentReading"] != null &&
-                        float.TryParse(obj["CurrentReading"].ToString(), out float tenthsC) &&
-                        tenthsC > 150f)
+                        float.TryParse(obj["CurrentReading"].ToString(), out float probeVal))
                     {
-                        ConsiderCelsius(tenthsC / 10f);
+                        if (probeVal is >= 150f and <= 1150f)
+                            ConsiderCelsius(probeVal / 10f);
+                        else
+                            ConsiderCelsius(NormalizeThermalZoneValueToCelsius(probeVal));
                     }
                 }
             }
@@ -806,6 +848,144 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
 
         _cachedWmiCpuTempC = bestTempC;
         return _cachedWmiCpuTempC;
+    }
+
+    /// <summary>
+    /// Converts an ACPI / WMI / PDH thermal zone raw numeric reading into degrees Celsius.
+    /// Supports tenths of Kelvin (e.g. 3252 -> 52.0°C), integer Kelvin (e.g. 325 -> 51.9°C), and direct Celsius (15..115°C).
+    /// Rejects 0, negative, or out-of-range sentinel readings.
+    /// </summary>
+    internal static float? NormalizeThermalZoneValueToCelsius(float rawValue)
+    {
+        if (float.IsNaN(rawValue) || float.IsInfinity(rawValue) || rawValue <= 0f)
+            return null;
+
+        // Tenths of Kelvin (273.15K + 15°C = 2881.5 .. 273.15K + 115°C = 3881.5)
+        if (rawValue is >= 2880f and <= 3900f)
+        {
+            float c = (rawValue / 10f) - 273.15f;
+            return c is >= 15f and <= 115f ? (float)Math.Round(c, 1) : null;
+        }
+
+        // Kelvin (273.15K + 15°C = 288.15 .. 273.15K + 115°C = 388.15)
+        if (rawValue is >= 288f and <= 390f)
+        {
+            float c = rawValue - 273.15f;
+            return c is >= 15f and <= 115f ? (float)Math.Round(c, 1) : null;
+        }
+
+        // Direct Celsius (some OEM WMI providers report °C directly)
+        if (rawValue is >= 15f and <= 115f)
+        {
+            return (float)Math.Round(rawValue, 1);
+        }
+
+        return null;
+    }
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQueryW(IntPtr szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr hQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhGetFormattedCounterArrayW(
+        IntPtr hCounter,
+        uint dwFormat,
+        ref uint lpdwBufferSize,
+        out uint lpdwItemCount,
+        IntPtr ItemBuffer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_DOUBLE
+    {
+        public uint CStatus;
+        public double doubleValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_ITEM_W
+    {
+        public IntPtr szName;
+        public PDH_FMT_COUNTERVALUE_DOUBLE FmtValue;
+    }
+
+    private static float? TryReadPdhThermalZoneTemperatureC()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        IntPtr hQuery = IntPtr.Zero;
+        try
+        {
+            if (PdhOpenQueryW(IntPtr.Zero, IntPtr.Zero, out hQuery) != 0 || hQuery == IntPtr.Zero)
+                return null;
+
+            IntPtr hHpCounter = IntPtr.Zero;
+            IntPtr hTempCounter = IntPtr.Zero;
+            PdhAddEnglishCounterW(hQuery, @"\Thermal Zone Information(*)\High Precision Temperature", IntPtr.Zero, out hHpCounter);
+            PdhAddEnglishCounterW(hQuery, @"\Thermal Zone Information(*)\Temperature", IntPtr.Zero, out hTempCounter);
+
+            if (hHpCounter == IntPtr.Zero && hTempCounter == IntPtr.Zero)
+                return null;
+
+            if (PdhCollectQueryData(hQuery) != 0)
+                return null;
+
+            float? bestC = null;
+            foreach (IntPtr counter in new[] { hHpCounter, hTempCounter })
+            {
+                if (counter == IntPtr.Zero) continue;
+                uint bufferSize = 0;
+                uint itemCount = 0;
+                const uint PDH_FMT_DOUBLE = 0x00000200;
+                uint status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, ref bufferSize, out itemCount, IntPtr.Zero);
+                if (bufferSize == 0 || bufferSize > 65536) continue;
+
+                IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
+                try
+                {
+                    if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, ref bufferSize, out itemCount, buffer) == 0 && itemCount > 0)
+                    {
+                        int itemSize = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM_W>();
+                        for (int i = 0; i < itemCount; i++)
+                        {
+                            var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_W>(IntPtr.Add(buffer, i * itemSize));
+                            if (item.FmtValue.CStatus == 0)
+                            {
+                                float? c = NormalizeThermalZoneValueToCelsius((float)item.FmtValue.doubleValue);
+                                if (c.HasValue && (!bestC.HasValue || c.Value > bestC.Value))
+                                {
+                                    bestC = c.Value;
+                                }
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+
+            return bestC;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (hQuery != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(hQuery); } catch { }
+            }
+        }
     }
 
     private float? TryGetWmiCpuLoadPercent()

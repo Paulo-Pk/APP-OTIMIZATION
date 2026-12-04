@@ -168,12 +168,8 @@ internal sealed class LocalhostOAuthTcpBridge : IDisposable
                 }
 
                 string? origin = parsed.Headers.TryGetValue("origin", out var origVal) ? origVal.Trim() : null;
-                string expectedLocalhostOrigin = $"http://localhost:{activePort}";
-                string expectedIpv4Origin = $"http://127.0.0.1:{activePort}";
                 string? allowedCorsOrigin = null;
-                if (!string.IsNullOrEmpty(origin) &&
-                    (string.Equals(origin, expectedLocalhostOrigin, StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(origin, expectedIpv4Origin, StringComparison.OrdinalIgnoreCase)))
+                if (!string.IsNullOrEmpty(origin) && IsAllowedCorsOrigin(origin, activePort))
                 {
                     allowedCorsOrigin = origin;
                 }
@@ -184,9 +180,26 @@ internal sealed class LocalhostOAuthTcpBridge : IDisposable
                     return;
                 }
 
+                if (method == "GET" && normalizedPath == "/api/auth/google/callback")
+                {
+                    string state = GetQueryParam(query, "state");
+                    string? idToken = GetNullableQueryParam(query, "idToken");
+                    string? accessToken = GetNullableQueryParam(query, "accessToken");
+                    string? email = GetNullableQueryParam(query, "email");
+                    string? displayName = GetNullableQueryParam(query, "displayName");
+                    string? photoUrl = GetNullableQueryParam(query, "photoURL");
+
+                    var (ok, statusCode, _) = _onCompleteCallback(state, idToken, accessToken, email, displayName, photoUrl);
+                    string html = ok
+                        ? "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'/><title>PC Control Ultimate - Login Google</title></head><body style='background:#08090e;color:#f8fafc;font-family:Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0'><div style='max-width:440px;padding:28px;border-radius:16px;background:#0f121b;border:1px solid rgba(168,85,247,0.4);text-align:center'><h2 style='color:#c084fc;margin:0 0 10px'>Login Google Concluído!</h2><p style='color:#cbd5e1;font-size:14px;line-height:1.5'>Sua Conta Google foi vinculada com sucesso ao <strong>PC Control Ultimate</strong>. Você já pode fechar esta guia e voltar para o aplicativo.</p></div></body></html>"
+                        : "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'/><title>PC Control Ultimate - Sessão Expirada</title></head><body style='background:#08090e;color:#f8fafc;font-family:Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0'><div style='max-width:440px;padding:28px;border-radius:16px;background:#0f121b;border:1px solid rgba(244,63,94,0.4);text-align:center'><h2 style='color:#fb7185;margin:0 0 10px'>Sessão de Login Expirada</h2><p style='color:#cbd5e1;font-size:14px;line-height:1.5'>Volte ao PC Control Ultimate e clique novamente em Entrar com Google.</p></div></body></html>";
+                    await WriteResponseAsync(stream, statusCode, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html), allowedCorsOrigin, "no-store", reqCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
                 if (method == "POST" && normalizedPath == "/api/auth/google/complete")
                 {
-                    if (allowedCorsOrigin == null)
+                    if (!string.IsNullOrEmpty(origin) && !string.Equals(origin, "null", StringComparison.OrdinalIgnoreCase) && allowedCorsOrigin == null)
                     {
                         await WriteJsonResponseAsync(stream, 403, new { success = false, error = "OAUTH_ORIGIN_FORBIDDEN" }, null, reqCts.Token).ConfigureAwait(false);
                         return;
@@ -307,19 +320,52 @@ internal sealed class LocalhostOAuthTcpBridge : IDisposable
 
     private static bool HasQueryFlag(string query, string key, string expectedValue)
     {
-        if (string.IsNullOrWhiteSpace(query)) return false;
+        return string.Equals(GetQueryParam(query, key), expectedValue, StringComparison.Ordinal);
+    }
+
+    private static string GetQueryParam(string query, string key)
+    {
+        return GetNullableQueryParam(query, key) ?? string.Empty;
+    }
+
+    private static string? GetNullableQueryParam(string query, string key)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return null;
         foreach (string pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             int eq = pair.IndexOf('=');
             if (eq <= 0) continue;
             string k = Uri.UnescapeDataString(pair[..eq]);
             string v = Uri.UnescapeDataString(pair[(eq + 1)..]);
-            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(v, expectedValue, StringComparison.Ordinal))
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
             {
-                return true;
+                return v;
             }
         }
+        return null;
+    }
+
+    private static bool IsAllowedCorsOrigin(string origin, int activePort)
+    {
+        if (string.Equals(origin, $"http://localhost:{activePort}", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, $"http://127.0.0.1:{activePort}", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, "https://ais-mob-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, "https://canvas-dynamo-pg33w.firebaseapp.com", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(origin, "https://canvas-dynamo-pg33w.web.app", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+            string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
         return false;
     }
 
@@ -455,6 +501,7 @@ internal sealed class LocalhostOAuthTcpBridge : IDisposable
         }
         sb.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
         sb.Append("Access-Control-Allow-Headers: Content-Type\r\n");
+        sb.Append("Access-Control-Allow-Private-Network: true\r\n");
         sb.Append("Connection: close\r\n\r\n");
 
         byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());

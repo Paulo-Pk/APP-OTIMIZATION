@@ -59,7 +59,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )
     : telemetry.gpu.utilization > 0;
 
-  const hasCpuTemp = Boolean(telemetry.cpu.temperatureAvailable ?? (telemetry.cpu.temperature > 0));
+  const hasCpuTemp = Boolean((telemetry.cpu.temperatureAvailable ?? true) && telemetry.cpu.temperature > 0);
+  const hasGpuCoreTemperature = Boolean((telemetry.gpu.temperatureAvailable ?? true) && telemetry.gpu.temperature > 0);
+  const hasGpuHotspotTemperature = Boolean((telemetry.gpu.hotspotAvailable ?? true) && telemetry.gpu.hotspot > 0);
 
   const [history, setHistory] = useState<
     { time: number; cpuLoad: number | null; gpuLoad: number | null; cpuTemp: number | null; gpuTemp: number | null }[]
@@ -77,7 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         cpuLoad: hasCpuLoad ? Math.min(100, Math.max(0, telemetry.cpu.load)) : null,
         gpuLoad: hasGpuLoad ? Math.min(100, Math.max(0, telemetry.gpu.utilization)) : null,
         cpuTemp: hasCpuTemp ? Math.min(110, Math.max(0, telemetry.cpu.temperature)) : null,
-        gpuTemp: (telemetry.gpu.temperatureAvailable ?? (telemetry.gpu.temperature > 0))
+        gpuTemp: hasGpuCoreTemperature
           ? Math.min(110, Math.max(0, telemetry.gpu.temperature))
           : null,
       };
@@ -92,10 +94,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     hasCpuLoad,
     hasGpuLoad,
     hasCpuTemp,
+    hasGpuCoreTemperature,
   ]);
 
-  const hasGpuCoreTemperature = telemetry.gpu.temperatureAvailable ?? telemetry.gpu.temperature > 0;
-  const hasGpuHotspotTemperature = telemetry.gpu.hotspotAvailable ?? telemetry.gpu.hotspot > 0;
   const hasGpuTemps = hasGpuCoreTemperature && hasGpuHotspotTemperature;
   const hotspotDelta = hasGpuTemps
     ? (telemetry.gpu.hotspot - telemetry.gpu.temperature).toFixed(1)

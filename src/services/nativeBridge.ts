@@ -247,6 +247,12 @@ class NativeBridgeService {
           const value = values.find((candidate) => typeof candidate === 'number' && Number.isFinite(candidate));
           return value === undefined ? null : value;
         };
+        const firstPositiveTemperature = (...values: any[]): number | null => {
+          const value = values.find(
+            (candidate) => typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0 && candidate <= 130
+          );
+          return value === undefined ? null : value;
+        };
         // Preserve a legitimate zero from the first available telemetry source.
         const firstNumeric = (...values: any[]) => {
           const value = values.find((candidate) =>
@@ -288,23 +294,27 @@ class NativeBridgeService {
           const value = Number(sensor.value);
           if (!Number.isFinite(value)) continue;
           if (sensorType === 'load') core.load = value;
-          else if (sensorType === 'temperature') core.temp = value;
+          else if (sensorType === 'temperature' && value > 0 && value <= 130) core.temp = value;
           else if (sensorType === 'clock') core.frequencyGHz = value / 1000;
         }
         const cpuCoreList = Array.from(cpuCoresById.values())
           .filter((core): core is { coreId: number; load: number; temp: number | null; frequencyGHz: number | null } => core.load !== null)
           .sort((a, b) => a.coreId - b.coreId);
         const cpuClockMhz = numeric(read(data, 'cpuClockMhz'), cpuClockFallback);
-        const cpuTempReading = firstAvailableReading(read(data, 'cpuPackageTemp'), findSensor(cpuSensors, 'Temperature', /tctl|tdie|package|cpu|core/i));
-        const gpuCoreTempReading = firstAvailableReading(read(data, 'gpuCoreTemp'), read(gpuAdapter, 'coreTempC'), findSensor(primaryGpuSensors, 'Temperature', /core|gpu(?!.*memory)/i));
-        const gpuHotspotReading = firstAvailableReading(read(data, 'gpuHotspotTemp'), read(gpuAdapter, 'hotspotTempC'), findSensor(primaryGpuSensors, 'Temperature', /hot.?spot|junction/i));
-        const gpuMemoryTempReading = firstAvailableReading(findSensor(primaryGpuSensors, 'Temperature', /memory|vram/i));
+        const motherboardSensors = sensors.filter((sensor: any) => /^(motherboard|superio|embeddedcontroller)$/i.test(sensor.hardwareType) && hasNumericReading(sensor));
+        const cpuTempReading = firstPositiveTemperature(
+          read(data, 'cpuPackageTemp'),
+          findSensor(cpuSensors, 'Temperature', /tctl|tdie|package|cpu|core|thermal|apu/i),
+          findSensor(motherboardSensors, 'Temperature', /cpu|tctl|tdie|package|socket|peci|tmpin0/i),
+        );
+        const gpuCoreTempReading = firstPositiveTemperature(read(data, 'gpuCoreTemp'), read(gpuAdapter, 'coreTempC'), findSensor(primaryGpuSensors, 'Temperature', /core|gpu(?!.*memory)/i));
+        const gpuHotspotReading = firstPositiveTemperature(read(data, 'gpuHotspotTemp'), read(gpuAdapter, 'hotspotTempC'), findSensor(primaryGpuSensors, 'Temperature', /hot.?spot|junction/i));
+        const gpuMemoryTempReading = firstPositiveTemperature(findSensor(primaryGpuSensors, 'Temperature', /memory|vram/i));
         // Motherboard sensor names vary by vendor; only map explicit labels and keep
         // unavailable readings distinct from a legitimate 0°C numeric value.
-        const motherboardSensors = sensors.filter((sensor: any) => sensor.hardwareType.toLowerCase() === 'motherboard' && hasNumericReading(sensor));
-        const motherboardSystemTemp = firstAvailableReading(findSensor(motherboardSensors, 'Temperature', /^(system|motherboard|board)\b/i));
-        const motherboardVrmTemp = firstAvailableReading(findSensor(motherboardSensors, 'Temperature', /\b(vrm|mos)\b/i));
-        const motherboardChipsetTemp = firstAvailableReading(findSensor(motherboardSensors, 'Temperature', /chipset|pch/i));
+        const motherboardSystemTemp = firstPositiveTemperature(findSensor(motherboardSensors, 'Temperature', /^(system|motherboard|board)\b/i));
+        const motherboardVrmTemp = firstPositiveTemperature(findSensor(motherboardSensors, 'Temperature', /\b(vrm|mos)\b/i));
+        const motherboardChipsetTemp = firstPositiveTemperature(findSensor(motherboardSensors, 'Temperature', /chipset|pch/i));
         const motherboardCpuFan = firstAvailableReading(findSensor(motherboardSensors, 'Fan', /cpu.*fan|fan.*cpu/i));
         const motherboardPumpFan = firstAvailableReading(findSensor(motherboardSensors, 'Fan', /pump|aio|water/i));
         const motherboardCaseFans = motherboardSensors
@@ -1276,13 +1286,18 @@ class NativeBridgeService {
     error?: string;
   }> {
     if (!this.agentStatus.isConnected) {
-      return { success: false, error: 'AGENT_DISCONNECTED' };
+      const reconnected = await this.checkConnection();
+      if (!reconnected) {
+        return { success: false, error: 'AGENT_DISCONNECTED' };
+      }
     }
+    const preferredBaseUrl =
+      authBaseUrl || 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
     try {
       const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/auth/google/start`, {
         method: 'POST',
         headers: this.getAuthHeaders(),
-        body: JSON.stringify(authBaseUrl ? { authBaseUrl } : {}),
+        body: JSON.stringify({ authBaseUrl: preferredBaseUrl }),
       });
       const data = await res.json().catch(() => ({}));
       return {
@@ -1308,7 +1323,7 @@ class NativeBridgeService {
     displayName?: string | null;
     photoURL?: string | null;
   }> {
-    if (!this.agentStatus.isConnected || !state) {
+    if (!state) {
       return { status: 'expired' };
     }
     try {
@@ -1316,7 +1331,12 @@ class NativeBridgeService {
         `${LOCAL_AGENT_URL}/api/auth/google/poll?state=${encodeURIComponent(state)}`,
         { headers: this.getAuthHeaders() }
       );
-      if (!res.ok) return { status: 'expired' };
+      if (!res.ok) {
+        if (res.status === 429 || res.status >= 500) {
+          return { status: 'pending' };
+        }
+        return { status: 'expired' };
+      }
       const data = await res.json();
       return {
         status: data.status === 'completed' ? 'completed' : data.status === 'pending' ? 'pending' : 'expired',

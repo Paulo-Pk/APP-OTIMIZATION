@@ -51,9 +51,9 @@ export const HardwareMonitorView: React.FC<HardwareMonitorViewProps> = ({
   // In-session rolling 1s telemetry history (strictly real measured points)
   const [historyPoints, setHistoryPoints] = useState<TelemetrySamplePoint[]>([]);
 
-  const hasCpuTemperature = telemetry.cpu.temperatureAvailable ?? (telemetry.cpu.temperature > 0);
-  const hasGpuCoreTemperature = telemetry.gpu.temperatureAvailable ?? (telemetry.gpu.temperature > 0);
-  const hasGpuHotspotTemperature = telemetry.gpu.hotspotAvailable ?? (telemetry.gpu.hotspot > 0);
+  const hasCpuTemperature = Boolean((telemetry.cpu.temperatureAvailable ?? true) && telemetry.cpu.temperature > 0);
+  const hasGpuCoreTemperature = Boolean((telemetry.gpu.temperatureAvailable ?? true) && telemetry.gpu.temperature > 0);
+  const hasGpuHotspotTemperature = Boolean((telemetry.gpu.hotspotAvailable ?? true) && telemetry.gpu.hotspot > 0);
   const hasGpuTemps = hasGpuCoreTemperature && hasGpuHotspotTemperature;
   const hasCpuLoadReading = (telemetry.sensors || []).some((sensor) => sensor.hardwareType.toLowerCase() === 'cpu' && sensor.sensorType === 'Load' && /total/i.test(sensor.name) && sensor.isAvailable && sensor.value !== null && Number.isFinite(sensor.value));
   const vramUsedMB = telemetry.gpu.vramUsedMB > 0 ? telemetry.gpu.vramUsedMB : null;

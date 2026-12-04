@@ -20,6 +20,7 @@ export const UserProfileModal: React.FC = () => {
     isProfileModalOpen,
     closeProfileModal,
     signInWithGoogle,
+    completeGoogleAuthWithCode,
     cancelDesktopGoogleAuth,
     signOutGoogle,
     isSigningIn,
@@ -39,6 +40,8 @@ export const UserProfileModal: React.FC = () => {
     profile.assistantCustomInstructions
   );
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [manualAuthCodeInput, setManualAuthCodeInput] = useState('');
+  const [showManualCodeBox, setShowManualCodeBox] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -76,6 +79,15 @@ export const UserProfileModal: React.FC = () => {
     const ok = await signInWithGoogle();
     if (ok) {
       setSaveMessage('Conta Google autenticada! Seu perfil e histórico agora estão sincronizados.');
+    }
+  };
+
+  const handleConfirmManualCode = async () => {
+    const ok = await completeGoogleAuthWithCode(manualAuthCodeInput);
+    if (ok) {
+      setManualAuthCodeInput('');
+      setShowManualCodeBox(false);
+      setSaveMessage('Conta Google vinculada via Código de Login! Seu perfil está sincronizado.');
     }
   };
 
@@ -194,33 +206,80 @@ export const UserProfileModal: React.FC = () => {
             )}
           </div>
 
-          {isSigningIn && desktopAuthLaunchUrl && (
-            <div className="p-3.5 rounded-xl bg-[#13182b] border border-purple-500/40 text-purple-100 space-y-2">
+          {!profile.isGoogleAuthenticated && (isSigningIn || desktopAuthLaunchUrl || showManualCodeBox) && (
+            <div className="p-3.5 rounded-xl bg-[#13182b] border border-purple-500/40 text-purple-100 space-y-2.5">
               <div className="font-bold text-purple-300">
-                Aguardando login na janela do navegador padrão do Windows...
+                {isSigningIn
+                  ? 'Aguardando login na janela do navegador padrão...'
+                  : 'Autenticação Google via Navegador / Código de Sincronização'}
               </div>
               <p className="text-[11px] text-slate-300 leading-relaxed">
-                Conclua a autenticação da sua Conta Google no navegador que acabou de abrir. Assim que finalizar, o PC Control Ultimate receberá o login automaticamente.
+                Conclua a autenticação da sua Conta Google no navegador. Se o retorno automático for bloqueado pelo navegador, clique em <strong>"Copiar Código de Login"</strong> na guia aberta e cole abaixo:
               </p>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={
+                    desktopAuthLaunchUrl ||
+                    'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/?desktop_auth=1&state=web_relay&port=52194'
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-[11px] font-bold text-white cursor-pointer shadow-sm"
+                >
+                  Abrir Login Google em Nova Guia
+                </a>
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(desktopAuthLaunchUrl);
-                    setSaveMessage('Link de login copiado! Cole no Chrome/Edge se o navegador não tiver aberto automaticamente.');
+                    const urlToCopy =
+                      desktopAuthLaunchUrl ||
+                      'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/?desktop_auth=1&state=web_relay&port=52194';
+                    void navigator.clipboard?.writeText(urlToCopy);
+                    setSaveMessage('Link de login copiado! Cole no Chrome ou Edge para autenticar.');
                   }}
-                  className="px-2.5 py-1 rounded bg-purple-600/30 hover:bg-purple-600/50 border border-purple-400/40 text-[11px] font-semibold text-purple-100 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 border border-purple-400/40 text-[11px] font-semibold text-purple-100 cursor-pointer"
                 >
                   Copiar link de login
                 </button>
+                {isSigningIn && (
+                  <button
+                    type="button"
+                    onClick={cancelDesktopGoogleAuth}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                  >
+                    Cancelar espera
+                  </button>
+                )}
+              </div>
+
+              <div className="pt-1 flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={manualAuthCodeInput}
+                  onChange={(e) => setManualAuthCodeInput(e.target.value)}
+                  placeholder="Cole aqui o Código de Login copiado do navegador..."
+                  className="flex-1 bg-[#0a0c13] border border-purple-500/40 rounded-lg px-3 py-1.5 text-white text-xs focus:outline-none focus:border-purple-400"
+                />
                 <button
                   type="button"
-                  onClick={cancelDesktopGoogleAuth}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                  onClick={handleConfirmManualCode}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shrink-0"
                 >
-                  Cancelar espera
+                  Validar Código
                 </button>
               </div>
+            </div>
+          )}
+
+          {!profile.isGoogleAuthenticated && !isSigningIn && !desktopAuthLaunchUrl && !showManualCodeBox && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowManualCodeBox(true)}
+                className="text-[11px] text-purple-400 hover:text-purple-300 underline cursor-pointer"
+              >
+                Pop-up bloqueado ou no App Desktop? Autenticar via Nova Guia / Código de Login
+              </button>
             </div>
           )}
 

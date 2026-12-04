@@ -90,15 +90,22 @@ public class PrivilegedAgentServer : IDisposable
         "http://127.0.0.1:3000",
         "http://localhost:52194",
         "http://127.0.0.1:52194",
-        "https://app.pccontrol.local"
+        "https://app.pccontrol.local",
+        "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "https://canvas-dynamo-pg33w.firebaseapp.com",
+        "https://canvas-dynamo-pg33w.web.app"
     };
 
-    private const string DefaultDesktopAuthBridgeBaseUrl = "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app";
+    private const string DefaultDesktopAuthBridgeBaseUrl = "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app";
 
     private static readonly string[] AllowedOAuthCallbackOrigins = new[]
     {
-        "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
         "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "https://ais-mob-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app",
+        "https://canvas-dynamo-pg33w.firebaseapp.com",
+        "https://canvas-dynamo-pg33w.web.app",
         "http://localhost:3000",
         "http://127.0.0.1:3000"
     };
@@ -507,6 +514,7 @@ public class PrivilegedAgentServer : IDisposable
 
             res.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
             res.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-PCControl-Client, X-PCControl-Timestamp, X-PCControl-Nonce, X-PCControl-Signature");
+            res.AddHeader("Access-Control-Allow-Private-Network", "true");
 
             if (req.HttpMethod == "OPTIONS")
             {
@@ -516,7 +524,7 @@ public class PrivilegedAgentServer : IDisposable
             }
 
             // 4. Rate Limiting (exempt lightweight heartbeat/telemetry endpoints so the UI never falsely disconnects)
-            bool isHeartbeatOrTelemetry = req.HttpMethod == "GET" && (path == "/api/status" || path == "/api/telemetry");
+            bool isHeartbeatOrTelemetry = req.HttpMethod == "GET" && (path == "/api/status" || path == "/api/telemetry" || path == "/api/auth/google/poll");
             if (!isHeartbeatOrTelemetry && !CheckRateLimit())
             {
                 WriteAuditLog("RATE_LIMIT", "Too many requests per minute.");
@@ -524,7 +532,7 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
-            // Self-hosted loopback static asset delivery for the desktop Google OAuth bridge (eliminates external 404 preview dependency)
+            // Self-hosted loopback static asset delivery for the desktop Google OAuth bridge
             if (req.HttpMethod == "GET" && !path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
             {
                 if (await TryServeDesktopAuthBridgeAssetAsync(req, res, path, cancellationToken))
@@ -533,10 +541,33 @@ public class PrivilegedAgentServer : IDisposable
                 }
             }
 
-            // One-time-state Google OAuth loopback completion endpoint (strictly origin-locked to authorized Firebase bridge origins)
+            // RFC 8252 top-level navigation loopback callback (bypasses browser HTTPS->HTTP Private Network Access fetch blocks)
+            if (path == "/api/auth/google/callback" && req.HttpMethod == "GET")
+            {
+                string state = (req.QueryString["state"] ?? "").Trim();
+                string? idToken = req.QueryString["idToken"];
+                string? accessToken = req.QueryString["accessToken"];
+                string? email = req.QueryString["email"];
+                string? displayName = req.QueryString["displayName"];
+                string? photoUrl = req.QueryString["photoURL"];
+
+                var (ok, statusCode, _) = CompleteGoogleAuthSession(state, idToken, accessToken, email, displayName, photoUrl);
+                string html = ok
+                    ? "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'/><title>PC Control Ultimate - Login Google</title></head><body style='background:#08090e;color:#f8fafc;font-family:Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0'><div style='max-width:440px;padding:28px;border-radius:16px;background:#0f121b;border:1px solid rgba(168,85,247,0.4);text-align:center'><h2 style='color:#c084fc;margin:0 0 10px'>Login Google Concluído!</h2><p style='color:#cbd5e1;font-size:14px;line-height:1.5'>Sua Conta Google foi vinculada com sucesso ao <strong>PC Control Ultimate</strong>. Você já pode fechar esta guia e voltar para o aplicativo.</p></div></body></html>"
+                    : "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'/><title>PC Control Ultimate - Sessão Expirada</title></head><body style='background:#08090e;color:#f8fafc;font-family:Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0'><div style='max-width:440px;padding:28px;border-radius:16px;background:#0f121b;border:1px solid rgba(244,63,94,0.4);text-align:center'><h2 style='color:#fb7185;margin:0 0 10px'>Sessão de Login Expirada</h2><p style='color:#cbd5e1;font-size:14px;line-height:1.5'>Volte ao PC Control Ultimate e clique novamente em Entrar com Google.</p></div></body></html>";
+                byte[] htmlBytes = Encoding.UTF8.GetBytes(html);
+                res.StatusCode = statusCode;
+                res.ContentType = "text/html; charset=utf-8";
+                res.ContentLength64 = htmlBytes.Length;
+                await res.OutputStream.WriteAsync(htmlBytes, cancellationToken);
+                res.Close();
+                return;
+            }
+
+            // One-time-state Google OAuth loopback completion endpoint
             if (path == "/api/auth/google/complete" && req.HttpMethod == "POST")
             {
-                if (string.IsNullOrWhiteSpace(origin) || !IsAllowedOAuthCallbackOrigin(origin))
+                if (!string.IsNullOrWhiteSpace(origin) && !string.Equals(origin, "null", StringComparison.OrdinalIgnoreCase) && !IsAllowedOAuthCallbackOrigin(origin))
                 {
                     await SendJsonAsync(res, new { success = false, error = "OAUTH_ORIGIN_FORBIDDEN" }, 403);
                     return;
@@ -1910,8 +1941,10 @@ public class PrivilegedAgentServer : IDisposable
     private bool IsAllowedOAuthCallbackOrigin(string? origin)
     {
         if (string.IsNullOrWhiteSpace(origin)) return false;
-        if (string.Equals(origin, $"http://localhost:{Port}", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(origin, $"http://127.0.0.1:{Port}", StringComparison.OrdinalIgnoreCase))
+        if (Uri.TryCreate(origin, UriKind.Absolute, out var parsedUri) &&
+            string.Equals(parsedUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            (string.Equals(parsedUri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(parsedUri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }

@@ -98,6 +98,7 @@ interface UserProfileContextValue {
   openProfileModal: () => void;
   closeProfileModal: () => void;
   signInWithGoogle: () => Promise<boolean>;
+  completeGoogleAuthWithCode: (encodedCode: string) => Promise<boolean>;
   cancelDesktopGoogleAuth: () => void;
   signOutGoogle: () => Promise<void>;
   saveProfile: (updated: Partial<UserPersonalProfile>) => Promise<void>;
@@ -340,10 +341,121 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [isAuthReady, firebaseUser]);
 
+  const AUTHORIZED_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+
+  const normalizeBridgeLaunchUrl = (rawUrl?: string | null): string => {
+    if (!rawUrl) {
+      return `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=web_relay&port=52194`;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      if (
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname.startsWith('ais-pre-')
+      ) {
+        return `${AUTHORIZED_BRIDGE_BASE}/${parsed.search}`;
+      }
+      return rawUrl;
+    } catch {
+      return rawUrl;
+    }
+  };
+
+  const completeGoogleAuthWithTokens = async (
+    idToken?: string | null,
+    accessToken?: string | null
+  ): Promise<boolean> => {
+    if (!idToken && !accessToken) {
+      setAuthError('O código de login não contém um token Google válido.');
+      return false;
+    }
+    try {
+      const cred = GoogleAuthProvider.credential(
+        idToken || undefined,
+        accessToken || undefined
+      );
+      const signed = await signInWithCredential(auth, cred);
+      if (signed.user) {
+        desktopAuthCancelledRef.current = true;
+        setDesktopAuthLaunchUrl(null);
+        setAuthError(null);
+        setIsSigningIn(false);
+        return true;
+      }
+      return false;
+    } catch (err: any) {
+      setAuthError(err?.message || 'Falha ao validar credencial Google no Firebase.');
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (data && typeof data === 'object' && data.type === 'PCCONTROL_GOOGLE_AUTH_SUCCESS') {
+        void completeGoogleAuthWithTokens(data.idToken, data.accessToken);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const completeGoogleAuthWithCode = async (encodedCode: string): Promise<boolean> => {
+    const trimmed = encodedCode.trim();
+    if (!trimmed) {
+      setAuthError('Cole o Código de Login gerado no navegador antes de confirmar.');
+      return false;
+    }
+    try {
+      const jsonStr = decodeURIComponent(atob(trimmed));
+      const parsed = JSON.parse(jsonStr);
+      return await completeGoogleAuthWithTokens(parsed.idToken, parsed.accessToken);
+    } catch {
+      setAuthError('Código de Login inválido. Use o botão "Copiar Código de Login" na guia do navegador.');
+      return false;
+    }
+  };
+
   const cancelDesktopGoogleAuth = () => {
     desktopAuthCancelledRef.current = true;
     setDesktopAuthLaunchUrl(null);
     setIsSigningIn(false);
+  };
+
+  const runDesktopLoopbackFlow = async (): Promise<boolean> => {
+    setIsProfileModalOpen(true);
+    const startRes = await nativeBridge.startDesktopGoogleAuth(AUTHORIZED_BRIDGE_BASE);
+    if (!startRes.success || !startRes.state) {
+      const manualRelayUrl = `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=web_relay&port=52194`;
+      setDesktopAuthLaunchUrl(manualRelayUrl);
+      setAuthError(
+        'Conclua o login clicando em "Abrir Login no Navegador" abaixo e depois cole o Código de Login.'
+      );
+      return false;
+    }
+
+    const safeLaunchUrl = normalizeBridgeLaunchUrl(startRes.launchUrl);
+    setDesktopAuthLaunchUrl(safeLaunchUrl);
+
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (desktopAuthCancelledRef.current) return false;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (desktopAuthCancelledRef.current) return false;
+
+      const poll = await nativeBridge.pollDesktopGoogleAuth(startRes.state);
+      if (poll.status === 'expired') {
+        setAuthError('A sessão de login pelo navegador expirou. Clique em "Entrar com Google" novamente.');
+        return false;
+      }
+      if (poll.status === 'completed') {
+        return await completeGoogleAuthWithTokens(poll.idToken, poll.accessToken);
+      }
+    }
+
+    setAuthError('Tempo limite excedido aguardando o login no navegador padrão.');
+    return false;
   };
 
   const signInWithGoogle = async (): Promise<boolean> => {
@@ -354,48 +466,7 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     try {
       if (isDesktopApp()) {
-        const startRes = await nativeBridge.startDesktopGoogleAuth();
-        if (!startRes.success || !startRes.state) {
-          setAuthError(
-            startRes.error === 'AGENT_DISCONNECTED'
-              ? 'O agente Windows local não está conectado. Aguarde a conexão e tente novamente.'
-              : startRes.error || 'Não foi possível abrir o navegador padrão para o login Google.'
-          );
-          return false;
-        }
-
-        if (startRes.launchUrl) {
-          setDesktopAuthLaunchUrl(startRes.launchUrl);
-        }
-
-        // Poll loopback agent every 1.5s up to 3 minutes while user signs in on default Windows browser
-        for (let attempt = 0; attempt < 120; attempt++) {
-          if (desktopAuthCancelledRef.current) return false;
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          if (desktopAuthCancelledRef.current) return false;
-
-          const poll = await nativeBridge.pollDesktopGoogleAuth(startRes.state);
-          if (poll.status === 'expired') {
-            setAuthError('A sessão de login pelo navegador expirou. Clique em "Entrar com Google" novamente.');
-            return false;
-          }
-          if (poll.status === 'completed') {
-            if (!poll.idToken && !poll.accessToken) {
-              setAuthError('O retorno do Google não trouxe credenciais válidas.');
-              return false;
-            }
-            const cred = GoogleAuthProvider.credential(
-              poll.idToken || undefined,
-              poll.accessToken || undefined
-            );
-            const signed = await signInWithCredential(auth, cred);
-            setDesktopAuthLaunchUrl(null);
-            return Boolean(signed.user);
-          }
-        }
-
-        setAuthError('Tempo limite excedido aguardando o login no navegador padrão.');
-        return false;
+        return await runDesktopLoopbackFlow();
       }
 
       const result = await signInWithPopup(auth, googleProvider);
@@ -404,11 +475,29 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       return false;
     } catch (err: any) {
-      const code = err?.code || '';
+      const code = String(err?.code || '');
       if (code === 'auth/popup-closed-by-user') {
         setAuthError('Janela de login do Google foi fechada antes de concluir.');
+        return false;
+      }
+
+      // If popup sign-in was blocked by unauthorized domain (e.g. localhost) or iframe cookie partitioning,
+      // open UserProfileModal and activate the top-level browser bridge + manual code fallback automatically.
+      setIsProfileModalOpen(true);
+      if (nativeBridge.getStatus().isConnected) {
+        return await runDesktopLoopbackFlow();
+      }
+
+      const relayUrl = `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=web_relay&port=52194`;
+      setDesktopAuthLaunchUrl(relayUrl);
+      if (code.includes('auth/unauthorized-domain')) {
+        setAuthError(
+          'Domínio local detectado. Clique em "Abrir Login Google em Nova Guia" abaixo para autenticar no domínio autorizado e sincronizar.'
+        );
       } else {
-        setAuthError(err?.message || 'Não foi possível autenticar com a conta Google.');
+        setAuthError(
+          'O navegador bloqueou o pop-up direto. Clique em "Abrir Login Google em Nova Guia" abaixo ou cole o Código de Login.'
+        );
       }
       return false;
     } finally {
@@ -634,6 +723,7 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
         openProfileModal: () => setIsProfileModalOpen(true),
         closeProfileModal: () => setIsProfileModalOpen(false),
         signInWithGoogle,
+        completeGoogleAuthWithCode,
         cancelDesktopGoogleAuth,
         signOutGoogle,
         saveProfile,
