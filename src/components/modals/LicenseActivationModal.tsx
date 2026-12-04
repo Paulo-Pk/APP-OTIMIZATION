@@ -77,7 +77,13 @@ export const LicenseActivationModal: React.FC = () => {
                 {userLicense.expiresAtMs > 0 && (
                   <div>
                     Válida até:{' '}
-                    {new Date(userLicense.expiresAtMs).toLocaleDateString('pt-BR')}
+                    {new Date(userLicense.expiresAtMs).toLocaleString('pt-BR', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
                   </div>
                 )}
               </div>

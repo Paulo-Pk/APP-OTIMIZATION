@@ -193,6 +193,7 @@ export const AdminLicensesView: React.FC = () => {
               <option value="lifetime">Vitalício (Sem expiração)</option>
               <option value="yearly">Anual (365 dias)</option>
               <option value="monthly">Mensal (30 dias)</option>
+              <option value="hourly">Acesso temporário (1 hora)</option>
             </select>
           </div>
 

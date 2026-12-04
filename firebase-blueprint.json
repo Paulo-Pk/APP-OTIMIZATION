@@ -199,7 +199,8 @@
           "enum": [
             "lifetime",
             "yearly",
-            "monthly"
+            "monthly",
+            "hourly"
           ]
         },
         "status": {
@@ -295,7 +296,8 @@
           "enum": [
             "lifetime",
             "yearly",
-            "monthly"
+            "monthly",
+            "hourly"
           ]
         },
         "activatedAt": {

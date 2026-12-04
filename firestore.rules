@@ -187,7 +187,7 @@ service cloud.firestore {
         && data.tier is string
         && data.tier in ['pro']
         && data.durationType is string
-        && data.durationType in ['lifetime', 'yearly', 'monthly']
+        && data.durationType in ['lifetime', 'yearly', 'monthly', 'hourly']
         && data.status is string
         && data.status in ['available', 'redeemed', 'revoked']
         && data.note is string
@@ -237,7 +237,7 @@ service cloud.firestore {
         && data.licenseCode.size() <= 64
         && data.licenseCode.matches('^[A-Z0-9\\-]+$')
         && data.durationType is string
-        && data.durationType in ['lifetime', 'yearly', 'monthly']
+        && data.durationType in ['lifetime', 'yearly', 'monthly', 'hourly']
         && data.activatedAt is timestamp
         && data.expiresAtMs is int
         && data.expiresAtMs >= 0;
@@ -245,6 +245,9 @@ service cloud.firestore {
 
     function isValidLicenseExpiry(data) {
       return (data.durationType == 'lifetime' && data.expiresAtMs == 0)
+        || (data.durationType == 'hourly'
+          && data.expiresAtMs > request.time.toMillis()
+          && data.expiresAtMs <= request.time.toMillis() + 3900000)
         || (data.durationType == 'monthly'
           && data.expiresAtMs > request.time.toMillis()
           && data.expiresAtMs <= request.time.toMillis() + 2678400000)

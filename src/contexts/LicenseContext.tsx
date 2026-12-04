@@ -31,7 +31,7 @@ export const PRO_TABS = new Set<TabId>([
   'software-hub',
 ]);
 
-export type LicenseDurationType = 'lifetime' | 'yearly' | 'monthly';
+export type LicenseDurationType = 'lifetime' | 'yearly' | 'monthly' | 'hourly';
 export type LicenseKeyStatus = 'available' | 'redeemed' | 'revoked';
 
 export interface LicenseKeyRecord {
@@ -102,7 +102,8 @@ export function normalizeLicenseCode(raw: string): string {
 export function formatLicenseDuration(durationType: LicenseDurationType): string {
   if (durationType === 'lifetime') return 'Vitalício';
   if (durationType === 'yearly') return 'Anual (365 dias)';
-  return 'Mensal (30 dias)';
+  if (durationType === 'monthly') return 'Mensal (30 dias)';
+  return 'Acesso temporário (1 hora)';
 }
 
 export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -110,6 +111,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [userLicense, setUserLicense] = useState<UserLicenseRecord | null>(null);
   const [isLicenseLoading, setIsLicenseLoading] = useState<boolean>(false);
   const [isActivationModalOpen, setIsActivationModalOpen] = useState<boolean>(false);
+  const [clockTickMs, setClockTickMs] = useState<number>(() => Date.now());
 
   const isAdmin = useMemo(() => {
     if (!firebaseUser || !firebaseUser.emailVerified || !firebaseUser.email) return false;
@@ -164,18 +166,33 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => unsub();
   }, [isAuthReady, firebaseUser]);
 
+  useEffect(() => {
+    if (!userLicense || userLicense.expiresAtMs <= 0) return;
+    const remainingMs = userLicense.expiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      setClockTickMs(Date.now());
+      return;
+    }
+    const timeoutId = window.setTimeout(
+      () => setClockTickMs(Date.now()),
+      Math.min(remainingMs + 500, 60 * 60 * 1000)
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [userLicense, clockTickMs]);
+
   const isPro = useMemo(() => {
     if (isAdmin) return true;
     if (!userLicense || userLicense.plan !== 'pro') return false;
     if (userLicense.expiresAtMs === 0) return true;
-    return userLicense.expiresAtMs > Date.now();
-  }, [isAdmin, userLicense]);
+    return userLicense.expiresAtMs > Math.max(Date.now(), clockTickMs);
+  }, [isAdmin, userLicense, clockTickMs]);
 
   const planLabel = useMemo(() => {
     if (isAdmin) return 'PRO (Admin)';
     if (!isPro || !userLicense) return 'Gratuito';
     if (userLicense.durationType === 'lifetime') return 'PRO Vitalício';
     if (userLicense.durationType === 'yearly') return 'PRO Anual';
+    if (userLicense.durationType === 'hourly') return 'PRO (1 hora)';
     return 'PRO Mensal';
   }, [isAdmin, isPro, userLicense]);
 
@@ -226,7 +243,9 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ? 0
               : durationType === 'yearly'
               ? nowMs + 365 * 24 * 60 * 60 * 1000
-              : nowMs + 30 * 24 * 60 * 60 * 1000;
+              : durationType === 'monthly'
+              ? nowMs + 30 * 24 * 60 * 60 * 1000
+              : nowMs + 60 * 60 * 1000;
 
           tx.update(keyRef, {
             status: 'redeemed',
