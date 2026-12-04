@@ -735,15 +735,186 @@ public static class SmartCleanerAndDiskAnalyzerService
             );
         }
 
-        var previewFiles = PreviewCategoryFiles(categoryKey, maxItems: 500, exclusionsFilePath: exclusionsFilePath);
-        return DeleteSelectedFiles(
-            previewFiles.Where(f => !f.IsExcluded).Select(f => f.FullPath),
-            userConfirmed: true,
-            scopeDescription: category.NamePt,
-            exclusionsFilePath: exclusionsFilePath,
-            receiptsFilePath: receiptsFilePath,
-            allowedBaseRootsForTesting: category.TargetPaths
+        var exclusions = GetExclusions(exclusionsFilePath);
+        long freedBytes = 0;
+        int deletedCount = 0;
+        int skippedLocked = 0;
+        int skippedExcluded = 0;
+        int skippedSymlinks = 0;
+        var removedSamples = new List<string>();
+        var ignoredSamples = new List<string>();
+        var errors = new List<string>();
+
+        foreach (var rawRoot in category.TargetPaths)
+        {
+            if (string.IsNullOrWhiteSpace(rawRoot) || !Directory.Exists(rawRoot)) continue;
+            if (!DiskCleanerEngine.IsPathSafe(rawRoot))
+            {
+                skippedExcluded++;
+                continue;
+            }
+
+            var rootInfo = new DirectoryInfo(rawRoot);
+            if (DiskCleanerEngine.IsReparsePointOrSymlink(rootInfo))
+            {
+                skippedSymlinks++;
+                continue;
+            }
+
+            PurgeExtendedDirectoryRecursiveSafe(
+                rootInfo,
+                Path.GetFullPath(rawRoot),
+                isRoot: true,
+                exclusions,
+                ref freedBytes,
+                ref deletedCount,
+                ref skippedLocked,
+                ref skippedExcluded,
+                ref skippedSymlinks,
+                removedSamples,
+                ignoredSamples,
+                errors
+            );
+        }
+
+        string status = errors.Count > 0 && deletedCount == 0
+            ? "Failed"
+            : (skippedLocked > 0 || skippedExcluded > 0 || skippedSymlinks > 0 || errors.Count > 0)
+                ? (deletedCount > 0 ? "Partial" : "NothingToClean")
+                : (deletedCount > 0 ? "Completed" : "NothingToClean");
+
+        var receipt = new CleanupReceipt(
+            Guid.NewGuid().ToString("N")[..12],
+            DateTime.UtcNow,
+            category.NamePt,
+            new[] { categoryKey },
+            freedBytes,
+            deletedCount,
+            skippedLocked,
+            skippedExcluded,
+            skippedSymlinks,
+            status,
+            removedSamples,
+            ignoredSamples,
+            errors
         );
+
+        RecordReceipt(receipt, receiptsFilePath);
+        return receipt;
+    }
+
+    private static void PurgeExtendedDirectoryRecursiveSafe(
+        DirectoryInfo currentDir,
+        string canonicalRoot,
+        bool isRoot,
+        IReadOnlyList<string> exclusions,
+        ref long freedBytes,
+        ref int deletedCount,
+        ref int skippedLocked,
+        ref int skippedExcluded,
+        ref int skippedSymlinks,
+        List<string> removedSamples,
+        List<string> ignoredSamples,
+        List<string> errors)
+    {
+        try
+        {
+            if (DiskCleanerEngine.IsReparsePointOrSymlink(currentDir))
+            {
+                skippedSymlinks++;
+                return;
+            }
+
+            if (!isRoot && !IsStrictlyInsideDirectory(currentDir.FullName, canonicalRoot))
+            {
+                skippedExcluded++;
+                return;
+            }
+
+            foreach (var file in currentDir.EnumerateFiles())
+            {
+                try
+                {
+                    if (DiskCleanerEngine.IsReparsePointOrSymlink(file))
+                    {
+                        skippedSymlinks++;
+                        continue;
+                    }
+                    if (!DiskCleanerEngine.IsPathSafe(file.FullName) || IsExcludedByRules(file.FullName, exclusions))
+                    {
+                        skippedExcluded++;
+                        if (ignoredSamples.Count < 40) ignoredSamples.Add($"[EXCLUSÃO] {file.FullName}");
+                        continue;
+                    }
+
+                    long size = file.Length;
+                    string fullName = file.FullName;
+                    file.Delete();
+                    freedBytes += size;
+                    deletedCount++;
+                    if (removedSamples.Count < 40) removedSamples.Add(fullName);
+                }
+                catch (IOException)
+                {
+                    skippedLocked++;
+                    if (ignoredSamples.Count < 40) ignoredSamples.Add($"[EM USO] {file.FullName}");
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    skippedLocked++;
+                    if (ignoredSamples.Count < 40) ignoredSamples.Add($"[PERMISSÃO] {file.FullName}");
+                }
+                catch (Exception ex)
+                {
+                    if (errors.Count < 50) errors.Add($"Erro ao remover '{file.Name}': {ex.Message}");
+                }
+            }
+
+            foreach (var subDir in currentDir.EnumerateDirectories())
+            {
+                try
+                {
+                    if (DiskCleanerEngine.IsReparsePointOrSymlink(subDir))
+                    {
+                        skippedSymlinks++;
+                        continue;
+                    }
+                    if (!DiskCleanerEngine.IsPathSafe(subDir.FullName) || IsExcludedByRules(subDir.FullName, exclusions))
+                    {
+                        skippedExcluded++;
+                        continue;
+                    }
+
+                    PurgeExtendedDirectoryRecursiveSafe(
+                        subDir,
+                        canonicalRoot,
+                        isRoot: false,
+                        exclusions,
+                        ref freedBytes,
+                        ref deletedCount,
+                        ref skippedLocked,
+                        ref skippedExcluded,
+                        ref skippedSymlinks,
+                        removedSamples,
+                        ignoredSamples,
+                        errors
+                    );
+
+                    if (!subDir.EnumerateFileSystemInfos().Any())
+                    {
+                        subDir.Delete(false);
+                    }
+                }
+                catch
+                {
+                    skippedLocked++;
+                }
+            }
+        }
+        catch
+        {
+            skippedLocked++;
+        }
     }
 
     public static void RecordReceipt(CleanupReceipt receipt, string? customFilePath = null)

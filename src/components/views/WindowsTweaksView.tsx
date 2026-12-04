@@ -7,6 +7,8 @@ import {
   Shield,
   RefreshCw,
   AlertCircle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { SystemTweak } from '../../types';
 import { useI18n } from '../../i18n';
@@ -26,29 +28,29 @@ type TweaksSubTab = 'registry' | 'startup' | 'privacy';
 const read = (obj: any, key: string) => obj?.[key] ?? obj?.[key.charAt(0).toUpperCase() + key.slice(1)];
 
 const simpleExplanations: Record<string, string> = {
-  'perf-mmcss': 'Ajusta como o Windows divide o tempo do processador entre tarefas multimídia e outros programas. O resultado varia e não garante mais FPS.',
-  'perf-game-dvr': 'Desliga a gravação automática em segundo plano do Xbox. Se você usa clipes automáticos, eles podem parar de funcionar.',
-  'perf-hpet': 'Muda a forma como o Windows agenda tarefas do processador. Pode não trazer diferença perceptível; teste e reverta se notar piora.',
-  'perf-tcp-nagle': 'Altera uma regra de tráfego multimídia do Windows. Não reduz ping por si só.',
-  'start-fast-boot': 'Desliga a inicialização rápida. O computador pode demorar um pouco mais para ligar, mas fará uma inicialização completa.',
-  'start-edge-preload': 'Impede o Edge de ficar pré-carregado quando você não está usando o navegador.',
-  'bg-telemetry': 'Reduz os dados de diagnóstico enviados ao Windows, quando sua edição permite essa configuração.',
-  'bg-cortana-news': 'Oculta o painel de notícias e interesses da barra de tarefas.',
-  'power-ultimate-plan': 'Evita que o Windows reduza o consumo de energia de alguns processos. Pode aumentar consumo e temperatura.',
-  'power-pcie-link': 'Muda a prioridade que o Windows dá a tarefas de jogos. O efeito depende do jogo e do sistema.',
-  'serv-sysmain': 'Muda o SysMain para inicialização manual. Pode alterar o carregamento de programas; não é indicado como ganho universal.',
-  'serv-spooler': 'Muda o serviço de impressão para manual. Se você imprime, o Windows poderá precisar iniciá-lo quando necessário.',
-  'mem-standby-clean': 'Mantém a configuração comum de cache de arquivos do Windows. Não limpa memória RAM nem aumenta FPS por si só.',
-  'mem-lock-executive': 'Mantém partes do núcleo do Windows na memória RAM. Pode consumir mais memória; só aplique se souber que há folga para isso.',
-  'game-hags': 'Ativa o agendamento de GPU por hardware, se suportado. O resultado varia conforme placa de vídeo, driver e jogo.',
-  'game-fso-override': 'Altera o modo de compatibilidade de tela cheia. Se algum jogo apresentar problemas, restaure o padrão.',
-  'sys-delivery-p2p': 'Impede que seu PC compartilhe atualizações com outros computadores pela rede.',
-  'sys-transparency': 'Remove efeitos de transparência do Windows. É principalmente uma mudança visual, sem ganho garantido em PCs modernos.',
-  'perf-fso-flags': 'Muda outra opção de compatibilidade de tela cheia. Pode afetar alguns jogos; não promete mais desempenho.',
-  'storage-ntfs-lastaccess': 'Altera quando o Windows atualiza a data do último acesso de arquivos. O ganho costuma ser pequeno ou inexistente.',
-  'net-tcp-autotuning': 'Mantém um valor de referência das tentativas de retransmissão TCP. Não é uma forma de diminuir o ping.',
+  'perf-mmcss': 'Ajusta a prioridade do processador para tarefas multimídia em relação a programas em segundo plano.',
+  'perf-game-dvr': 'Desativa a gravação automática em segundo plano da Barra de Jogos do Xbox.',
+  'perf-hpet': 'Altera a prioridade de agendamento de processos do Windows para programas em primeiro plano.',
+  'perf-tcp-nagle': 'Ajusta a limitação de tráfego multimídia de rede do Windows.',
+  'start-fast-boot': 'Desativa a inicialização rápida para garantir reinicializações limpas de drivers.',
+  'start-edge-preload': 'Impede o Microsoft Edge de pré-carregar em segundo plano ao ligar o PC.',
+  'bg-telemetry': 'Reduz a coleta de dados de telemetria e diagnóstico enviados ao Windows.',
+  'bg-cortana-news': 'Oculta o painel de notícias, clima e widgets da barra de tarefas.',
+  'power-ultimate-plan': 'Impede o Windows de reduzir a energia de processos em segundo plano.',
+  'power-pcie-link': 'Aumenta a prioridade do agendador do Windows para jogos.',
+  'serv-sysmain': 'Define o serviço SysMain (pré-carregamento em memória) como manual.',
+  'serv-spooler': 'Define o serviço de impressão (Spooler) para iniciar apenas quando necessário.',
+  'mem-standby-clean': 'Mantém o gerenciamento padrão de cache de arquivos em memória do Windows.',
+  'mem-lock-executive': 'Mantém componentes do núcleo do Windows na RAM (indicado apenas com RAM de sobra).',
+  'game-hags': 'Ativa o Agendamento de GPU Acelerado por Hardware, quando suportado pela placa.',
+  'game-fso-override': 'Ajusta as otimizações de tela cheia do Windows para compatibilidade em jogos.',
+  'sys-delivery-p2p': 'Impede o Windows de usar sua conexão para distribuir atualizações para outros PCs.',
+  'sys-transparency': 'Desativa efeitos visuais de transparência nas janelas e barra de tarefas.',
+  'perf-fso-flags': 'Ajusta sinalizadores auxiliares de compatibilidade em tela cheia.',
+  'storage-ntfs-lastaccess': 'Evita gravações extras de data de último acesso em arquivos NTFS.',
+  'net-tcp-autotuning': 'Ajusta o limite padrão de retransmissões iniciais de pacotes TCP.',
   'priv-advertising-id': 'Desativa o identificador usado para personalizar anúncios no Windows.',
-  'maint-startup-delay': 'Remove um atraso aplicado a alguns programas durante a inicialização. Nem todos os programas respeitam essa opção.',
+  'maint-startup-delay': 'Remove o atraso artificial aplicado pelo Windows aos programas da inicialização.',
 };
 
 export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
@@ -62,6 +64,7 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
   const { t } = useI18n();
   const [activeSubTab, setActiveSubTab] = useState<TweaksSubTab>('registry');
   const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
   // Startup Manager state
   const [startupItems, setStartupItems] = useState<any[]>([]);
@@ -79,6 +82,15 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
     action: 'disable' | 'restore' | 'apply';
     detail: string;
   } | null>(null);
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const loadStartup = useCallback(async () => {
     if (!nativeBridge.getStatus().isConnected) return;
@@ -118,11 +130,11 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
 
   const categories = [
     { id: 'all', label: t.boostCenter.allCategories },
+    { id: 'gaming', label: t.boostCenter.catGaming },
     { id: 'power', label: t.boostCenter.catPower },
     { id: 'startup', label: t.boostCenter.catStartup },
     { id: 'services', label: t.boostCenter.catServices },
     { id: 'system', label: t.boostCenter.catSystem },
-    { id: 'gaming', label: t.boostCenter.catGaming },
     { id: 'background', label: t.boostCenter.catBackground },
   ];
 
@@ -131,31 +143,35 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
     return item.category === activeCategory;
   });
 
+  const appliedCount = tweaks.filter((item) => item.isApplied).length;
+
   return (
     <div className="space-y-5 animate-fade-in">
-      {/* Top Banner */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-5 rounded-xl bg-gradient-to-r from-[#121522] via-[#161a29] to-[#0f111a] border border-purple-900/30">
+      {/* Top Header */}
+      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-5 rounded-xl bg-[#0f121b] border border-slate-800">
         <div>
-          <div className="flex items-center gap-2 text-xs uppercase tracking-wider text-purple-400 font-bold">
-            <Sliders className="w-4 h-4" /> {t.windowsTweaks.subtitle}
+          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-purple-400 font-semibold">
+            <Sliders className="w-3.5 h-3.5" /> {t.windowsTweaks.subtitle}
           </div>
-          <h1 className="text-xl font-black text-white mt-0.5">Ajustes do Windows</h1>
-          <p className="text-xs text-slate-300 mt-1">Escolha apenas o que você entende. Cada opção explica o que muda, o possível benefício e os riscos antes de aplicar.</p>
+          <h1 className="text-xl font-bold text-white mt-0.5">Ajustes do Windows</h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Todos os ajustes criam backup automático e podem ser revertidos com 1 clique. Clique em &ldquo;Detalhes&rdquo; para ver chave e impacto técnico.
+          </p>
         </div>
 
         {activeSubTab === 'registry' && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={onRefreshTweakStates}
               disabled={isRefreshingTweakStates}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141724] hover:bg-[#1b2033] border border-cyan-800/60 text-cyan-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-200 text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              <Sliders className={`w-3.5 h-3.5 ${isRefreshingTweakStates ? 'animate-spin' : ''}`} />
-              <span>{isRefreshingTweakStates ? 'Consultando...' : 'Atualizar estados'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingTweakStates ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingTweakStates ? 'Lendo...' : 'Atualizar'}</span>
             </button>
             <button
               onClick={onRestoreAll}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141724] hover:bg-[#1b2033] border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-300 hover:text-white text-xs font-medium transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
               <span>{t.windowsTweaks.restoreDefaults}</span>
@@ -164,12 +180,12 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
         )}
       </div>
 
-      {/* Sub-tabs Bar */}
-      <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#0f121b] border border-slate-800">
+      {/* Sub-tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2">
         {[
-          { id: 'registry' as const, label: 'Ajustes do Registro', icon: Sliders },
-          { id: 'startup' as const, label: 'Inicialização do Windows', icon: Power },
-          { id: 'privacy' as const, label: 'Privacidade do Windows', icon: Shield },
+          { id: 'registry' as const, label: `Ajustes do Registro (${appliedCount}/${tweaks.length})`, icon: Sliders },
+          { id: 'startup' as const, label: 'Inicialização', icon: Power },
+          { id: 'privacy' as const, label: 'Privacidade', icon: Shield },
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeSubTab === tab.id;
@@ -177,10 +193,10 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
             <button
               key={tab.id}
               onClick={() => setActiveSubTab(tab.id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 isActive
-                  ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30 border border-purple-400/40'
-                  : 'bg-[#151926] text-slate-400 hover:text-slate-200 border border-slate-800'
+                  ? 'bg-purple-600/20 text-purple-200 border border-purple-500/40'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-[#141825] border border-transparent'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -200,118 +216,149 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
         </div>
       )}
 
-      {/* TAB 1: EXISTING REGISTRY TWEAKS (100% preserved) */}
+      {/* TAB 1: REGISTRY TWEAKS */}
       {activeSubTab === 'registry' && (
-        <>
-          <div className="px-4 py-3 rounded-lg bg-[#0f121b] border border-slate-800 text-[11px] text-slate-300">
-            {inspectionSummary}
+        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
+          {/* Compact Category Strip + Status */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {categories.map((c) => {
+                const isActive = activeCategory === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => setActiveCategory(c.id)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-purple-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-[#161a27]'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
+            {inspectionSummary && (
+              <span className="text-[11px] text-slate-500">{inspectionSummary}</span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#0f121b] border border-slate-800">
-            {categories.map((c) => {
-              const isActive = activeCategory === c.id;
+          {/* Clean Tweak Rows */}
+          <div className="divide-y divide-slate-800/70">
+            {filtered.map((item) => {
+              const isExpanded = expandedIds.has(`tweak-${item.id}`);
+              const summary = simpleExplanations[item.id] || item.description;
               return (
-                <button
-                  key={c.id}
-                  onClick={() => setActiveCategory(c.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30 border border-purple-400/40'
-                      : 'bg-[#151926] text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {c.label}
-                </button>
+                <div key={item.id} className="py-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-2 py-1 hover:bg-[#131724] rounded-lg transition-colors">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <span className="font-medium text-slate-100 text-xs">{item.name}</span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            item.isApplied ? 'text-emerald-400' : 'text-slate-500'
+                          }`}
+                        >
+                          · {item.isApplied ? 'Aplicado' : 'Padrão'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 truncate max-w-2xl">{summary}</p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(`tweak-${item.id}`)}
+                        className="px-2 py-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-[#1a1f30] text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <span>Detalhes</span>
+                        {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </button>
+
+                      <button
+                        onClick={() => onToggleTweak(item.id)}
+                        disabled={item.isApplied ? item.canRestore !== true : item.canApply !== true}
+                        title={
+                          item.isApplied
+                            ? item.canRestore
+                              ? 'Restaurar valor original'
+                              : 'Sem backup pendente para restaurar'
+                            : item.canApply
+                            ? 'Aplicar ajuste com backup automático'
+                            : 'Conecte o agente e atualize a leitura para aplicar'
+                        }
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 ${
+                          item.isApplied
+                            ? 'bg-[#181c2d] text-slate-300 hover:bg-[#222840] border border-slate-700'
+                            : 'bg-purple-600 hover:bg-purple-500 text-white'
+                        }`}
+                      >
+                        {item.isApplied ? (
+                          <>
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t.common.undo}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>{t.windowsTweaks.enable}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="mt-2 mx-2 p-3.5 rounded-lg bg-[#0b0e16] border border-slate-800/80 space-y-2 text-xs">
+                      <p className="text-slate-300 leading-relaxed">{summary}</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px] text-slate-400">
+                        <div>
+                          <span className="text-slate-500">Impacto esperado: </span>
+                          <span className="text-slate-200">{item.expectedBenefit}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Risco: </span>
+                          <span className="text-slate-200">
+                            {item.risk === 'Baixo' ? 'Baixo' : item.risk === 'Médio' ? 'Moderado' : 'Alto'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Estado lido: </span>
+                          <span className="text-slate-200">{item.registryState || 'Não verificado'}</span>
+                        </div>
+                      </div>
+                      {item.registryDiagnostic && (
+                        <p className="text-[11px] text-amber-300/90">{item.registryDiagnostic}</p>
+                      )}
+                      <div className="pt-2 border-t border-slate-800/70 font-mono text-[10px] text-slate-500 space-y-0.5 break-all">
+                        <div>
+                          Valor atual: <span className="text-slate-300">{item.isApplied ? item.recommendedValue : item.currentValue}</span>
+                          {' · '}Tipo: {item.actualRegistryKind || 'N/D'} (esperado: {item.expectedRegistryKind || item.valueKind || 'N/D'})
+                        </div>
+                        <div>
+                          {t.windowsTweaks.keyLabel} {item.registryKey || item.commandScript || t.windowsTweaks.systemRegistryLabel}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
-
-          <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-            <div className="divide-y divide-slate-800/80">
-              {filtered.map((item) => (
-                <div
-                  key={item.id}
-                  className="py-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-xs"
-                >
-                  <div className="space-y-1 max-w-2xl">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white text-sm">{item.name}</span>
-                      {item.isApplied && (
-                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                          {t.windowsTweaks.modified}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-slate-200 leading-relaxed">{simpleExplanations[item.id] || item.description}</p>
-                    <p className="text-[11px] text-emerald-300/90 leading-relaxed">
-                      Impacto esperado: {item.expectedBenefit}
-                    </p>
-                    <div className="text-[11px] text-slate-300 pt-1 flex flex-wrap gap-x-3 gap-y-1">
-                      <span>Possível impacto: <strong>{item.risk === 'Baixo' ? 'baixo' : item.risk === 'Médio' ? 'moderado' : 'alto'}</strong></span>
-                      <span>Estado atual: <strong>{item.registryState || 'Ainda não verificado'}</strong></span>
-                    </div>
-                    {item.registryDiagnostic && <p className="text-[11px] text-amber-300/90 leading-relaxed">{item.registryDiagnostic}</p>}
-                    <details className="pt-1 text-[10px] text-slate-500">
-                      <summary className="cursor-pointer hover:text-purple-300">Ver detalhes técnicos</summary>
-                      <div className="mt-2 space-y-1 font-mono break-all">
-                        <div>Valor encontrado: {item.currentValue}</div>
-                        <div>Tipo encontrado: {item.actualRegistryKind || 'N/D'} · Tipo esperado: {item.expectedRegistryKind || item.valueKind || 'N/D'}</div>
-                        <div>{t.windowsTweaks.keyLabel} {item.registryKey || item.commandScript || t.windowsTweaks.systemRegistryLabel}</div>
-                      </div>
-                    </details>
-                  </div>
-
-                  <div className="flex items-center gap-4 shrink-0 font-mono">
-                    <div className="text-right">
-                      <span className="text-[10px] text-slate-500 block uppercase font-sans">
-                        {t.windowsTweaks.systemValue}
-                      </span>
-                      <span className="text-slate-300 font-semibold truncate max-w-xs block">
-                        {item.isApplied ? item.recommendedValue : item.currentValue}
-                      </span>
-                    </div>
-
-                    <button
-                      onClick={() => onToggleTweak(item.id)}
-                      disabled={item.isApplied ? item.canRestore !== true : item.canApply !== true}
-                      title={item.isApplied
-                        ? (item.canRestore ? 'Restaurar estado original autenticado' : 'Sem histórico confiável pendente para restaurar')
-                        : (item.canApply ? 'Aplicar após leitura confirmada do padrão/inativo' : 'Bloqueado até que a leitura confirme o padrão/inativo conhecido')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 ${
-                        item.isApplied
-                          ? 'bg-[#181c2d] text-slate-300 hover:bg-[#20263c] border border-slate-700'
-                          : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white border border-purple-400/30 shadow-sm'
-                      }`}
-                    >
-                      {item.isApplied ? (
-                        <>
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>{t.common.undo}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>{t.windowsTweaks.enable}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </>
+        </div>
       )}
 
       {/* TAB 2: STARTUP MANAGER */}
       {activeSubTab === 'startup' && (
-        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
-            <div>
-              <span className="font-bold text-white uppercase tracking-wider block">Gerenciador de Inicialização do Windows</span>
-              <span className="text-slate-400">Itens desativados recebem backup automático e podem ser restaurados com 1 clique. Itens críticos do Windows são protegidos.</span>
-            </div>
-            <button onClick={() => void loadStartup()} disabled={isLoadingStartup} className="px-3 py-1.5 rounded-lg bg-[#171b2a] border border-slate-700 text-slate-200 flex items-center gap-1.5 cursor-pointer">
+        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800 text-xs">
+            <span className="font-semibold text-white">Programas na Inicialização do Windows</span>
+            <button
+              onClick={() => void loadStartup()}
+              disabled={isLoadingStartup}
+              className="px-3 py-1.5 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingStartup ? 'animate-spin' : ''}`} />
               <span>{isLoadingStartup ? 'Lendo...' : 'Atualizar'}</span>
             </button>
@@ -319,10 +366,10 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
 
           {startupItems.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-400 bg-[#0a0c13] rounded-lg border border-slate-800">
-              Conecte o agente Windows para inspecionar os programas configurados para iniciar com o Windows.
+              Conecte o agente Windows para inspecionar os programas que iniciam com o sistema.
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/80">
+            <div className="divide-y divide-slate-800/70">
               {startupItems.map((item) => {
                 const id = String(read(item, 'itemId') || '');
                 const name = String(read(item, 'name') || '');
@@ -332,46 +379,63 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
                 const impact = String(read(item, 'impactEstimate') || 'Não mensurado');
                 const isEnabled = Boolean(read(item, 'isEnabled'));
                 const isProtected = Boolean(read(item, 'isProtectedSystemItem') ?? read(item, 'isProtectedSystem'));
+                const isExpanded = expandedIds.has(`startup-${id}`);
+
                 return (
-                  <div key={id} className="py-3.5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-xs">
-                    <div className="space-y-1 max-w-2xl">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-white text-sm">{name}</span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${isEnabled ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-slate-800 text-slate-400 border-slate-700'}`}>
-                          {isEnabled ? 'Ativo na inicialização' : 'Desativado (Backup salvo)'}
-                        </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#141829] text-purple-300 border border-slate-800">
-                          Impacto: {impact}
-                        </span>
-                        {isProtected && (
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                            Protegido
+                  <div key={id} className="py-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-2 py-1 hover:bg-[#131724] rounded-lg">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-slate-100 text-xs">{name}</span>
+                          <span className={`text-[11px] ${isEnabled ? 'text-emerald-400' : 'text-slate-500'}`}>
+                            · {isEnabled ? 'Ativo' : 'Desativado'}
                           </span>
-                        )}
+                          {isProtected && <span className="text-[11px] text-amber-400">· Protegido</span>}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {publisher} · Impacto: {impact}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-400">Fabricante: {publisher} · Origem: {source}</div>
-                      <div className="text-[10px] font-mono text-slate-500 break-all">{command}</div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(`startup-${id}`)}
+                          className="px-2 py-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-[#1a1f30] text-[11px] flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>Detalhes</span>
+                          {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                        </button>
+                        <button
+                          disabled={isProtected}
+                          onClick={() =>
+                            setConfirmAction({
+                              type: 'startup',
+                              id,
+                              title: name,
+                              action: isEnabled ? 'disable' : 'restore',
+                              detail: isEnabled
+                                ? `O item "${name}" será removido da inicialização automática com backup salvo para restauração.`
+                                : `O item "${name}" será restaurado à sua entrada original de inicialização.`,
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            isEnabled
+                              ? 'bg-[#181c2d] hover:bg-[#222840] border border-slate-700 text-slate-200'
+                              : 'bg-purple-600 hover:bg-purple-500 text-white'
+                          }`}
+                        >
+                          {isEnabled ? 'Desativar' : 'Restaurar'}
+                        </button>
+                      </div>
                     </div>
 
-                    <button
-                      disabled={isProtected}
-                      onClick={() => setConfirmAction({
-                        type: 'startup',
-                        id,
-                        title: name,
-                        action: isEnabled ? 'disable' : 'restore',
-                        detail: isEnabled
-                          ? `O item "${name}" será removido da inicialização automática com backup salvo para restauração futura.`
-                          : `O item "${name}" será restaurado exatamente à sua entrada original de inicialização.`,
-                      })}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        isEnabled
-                          ? 'bg-[#181c2d] hover:bg-[#222942] border border-slate-700 text-slate-200'
-                          : 'bg-purple-600 hover:bg-purple-500 text-white'
-                      }`}
-                    >
-                      {isEnabled ? 'Desativar' : 'Restaurar'}
-                    </button>
+                    {isExpanded && (
+                      <div className="mt-2 mx-2 p-3 rounded-lg bg-[#0b0e16] border border-slate-800/80 text-[11px] text-slate-400 space-y-1 font-mono break-all">
+                        <div>Origem: {source || 'N/D'}</div>
+                        <div>Comando: {command || 'N/D'}</div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -382,13 +446,14 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
 
       {/* TAB 3: WINDOWS PRIVACY MANAGER */}
       {activeSubTab === 'privacy' && (
-        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
-            <div>
-              <span className="font-bold text-white uppercase tracking-wider block">Privacidade do Windows com Backup e Restauração</span>
-              <span className="text-slate-400">Cada configuração cria backup automático do valor original do Registro antes da alteração.</span>
-            </div>
-            <button onClick={() => void loadPrivacy()} disabled={isLoadingPrivacy} className="px-3 py-1.5 rounded-lg bg-[#171b2a] border border-slate-700 text-slate-200 flex items-center gap-1.5 cursor-pointer">
+        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800 text-xs">
+            <span className="font-semibold text-white">Privacidade do Windows (com Backup Automático)</span>
+            <button
+              onClick={() => void loadPrivacy()}
+              disabled={isLoadingPrivacy}
+              className="px-3 py-1.5 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPrivacy ? 'animate-spin' : ''}`} />
               <span>{isLoadingPrivacy ? 'Inspecionando...' : 'Atualizar'}</span>
             </button>
@@ -399,7 +464,7 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
               Conecte o agente Windows para inspecionar e gerenciar as configurações de privacidade.
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/80">
+            <div className="divide-y divide-slate-800/70">
               {privacySettings.map((setting) => {
                 const id = String(read(setting, 'settingId') || '');
                 const title = String(read(setting, 'namePt') || read(setting, 'title') || '');
@@ -409,51 +474,73 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
                 const isHardened = currentText.toLowerCase().includes('aplicada') || Boolean(read(setting, 'isHardened'));
                 const hasBackup = Boolean(read(setting, 'hasBackupForRestore') ?? read(setting, 'hasBackup'));
                 const requiresAdmin = Boolean(read(setting, 'requiresAdmin'));
+                const isExpanded = expandedIds.has(`privacy-${id}`);
+
                 return (
-                  <div key={id} className="py-3.5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-xs">
-                    <div className="space-y-1 max-w-2xl">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-white text-sm">{title}</span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${isHardened ? 'bg-purple-500/20 text-purple-300 border-purple-500/30' : 'bg-slate-800 text-slate-300 border-slate-700'}`}>
-                          {currentText}
-                        </span>
-                        {requiresAdmin && <span className="text-[10px] font-mono text-amber-300">Requer Admin</span>}
+                  <div key={id} className="py-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-2 py-1 hover:bg-[#131724] rounded-lg">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-slate-100 text-xs">{title}</span>
+                          <span className={`text-[11px] ${isHardened ? 'text-emerald-400' : 'text-slate-500'}`}>
+                            · {currentText || (isHardened ? 'Protegido' : 'Padrão')}
+                          </span>
+                          {requiresAdmin && <span className="text-[11px] text-amber-400">· Admin</span>}
+                        </div>
+                        <p className="text-xs text-slate-400 truncate max-w-2xl">{desc}</p>
                       </div>
-                      <p className="text-slate-300 leading-relaxed">{desc}</p>
-                      <p className="text-[11px] text-slate-400">Efeito: {impact}</p>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(`privacy-${id}`)}
+                          className="px-2 py-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-[#1a1f30] text-[11px] flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>Detalhes</span>
+                          {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                        </button>
+                        {!isHardened ? (
+                          <button
+                            onClick={() =>
+                              setConfirmAction({
+                                type: 'privacy',
+                                id,
+                                title,
+                                action: 'apply',
+                                detail: `${desc} Um backup do estado atual será gravado antes da mudança.`,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-md bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium cursor-pointer"
+                          >
+                            Aplicar
+                          </button>
+                        ) : (
+                          <button
+                            disabled={!hasBackup}
+                            onClick={() =>
+                              setConfirmAction({
+                                type: 'privacy',
+                                id,
+                                title,
+                                action: 'restore',
+                                detail: `Restaurar "${title}" ao valor original gravado no backup.`,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-md bg-[#181c2d] hover:bg-[#222840] border border-slate-700 text-slate-200 text-xs font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{hasBackup ? 'Restaurar' : 'Protegido'}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      {!isHardened ? (
-                        <button
-                          onClick={() => setConfirmAction({
-                            type: 'privacy',
-                            id,
-                            title,
-                            action: 'apply',
-                            detail: `${desc} Um backup do estado atual será gravado antes da mudança.`,
-                          })}
-                          className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Aplicar Proteção
-                        </button>
-                      ) : (
-                        <button
-                          disabled={!hasBackup}
-                          onClick={() => setConfirmAction({
-                            type: 'privacy',
-                            id,
-                            title,
-                            action: 'restore',
-                            detail: `Restaurar "${title}" ao valor original gravado no backup.`,
-                          })}
-                          className="px-3 py-1.5 rounded-lg bg-[#181c2d] hover:bg-[#222942] border border-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-40 cursor-pointer flex items-center gap-1"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>{hasBackup ? 'Restaurar' : 'Já protegido'}</span>
-                        </button>
-                      )}
-                    </div>
+                    {isExpanded && (
+                      <div className="mt-2 mx-2 p-3 rounded-lg bg-[#0b0e16] border border-slate-800/80 text-xs text-slate-300 space-y-1.5">
+                        <p className="leading-relaxed">{desc}</p>
+                        {impact && <p className="text-[11px] text-slate-400">Efeito: {impact}</p>}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -469,8 +556,12 @@ export const WindowsTweaksView: React.FC<WindowsTweaksViewProps> = ({
             <h3 className="font-bold text-base text-white">Confirmar Alteração: {confirmAction.title}</h3>
             <p className="text-xs text-slate-300 leading-relaxed">{confirmAction.detail}</p>
             <div className="flex justify-end gap-3">
-              <button onClick={() => setConfirmAction(null)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer">Cancelar</button>
-              <button onClick={() => void handleConfirmMutation()} className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer">Confirmar</button>
+              <button onClick={() => setConfirmAction(null)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer">
+                Cancelar
+              </button>
+              <button onClick={() => void handleConfirmMutation()} className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer">
+                Confirmar
+              </button>
             </div>
           </div>
         </div>

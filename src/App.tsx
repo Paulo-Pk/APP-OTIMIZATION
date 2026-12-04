@@ -47,6 +47,7 @@ import { LicenseActivationModal } from './components/modals/LicenseActivationMod
 import { DesktopGoogleAuthBridge } from './components/DesktopGoogleAuthBridge';
 import { UserProfileProvider } from './contexts/UserProfileContext';
 import { LicenseProvider, useLicense } from './contexts/LicenseContext';
+import { computeRealHealthReport } from './utils/healthScore';
 
 interface NotificationState {
   type: 'error' | 'success' | 'warning';
@@ -492,38 +493,10 @@ function PCControlMainApp() {
       try {
         const real = await nativeBridge.fetchRealTelemetry();
         if (real) {
-          // Compute an honest health score exclusively from measured real sensors
-          let score = 100;
-          let measuredSignals = 0;
-          if (real.ram.totalGB > 0) {
-            measuredSignals++;
-            if (real.ram.percentage >= 90) score -= 20;
-            else if (real.ram.percentage >= 80) score -= 10;
-          }
-          if (real.cpu.load > 0 || real.cpu.cores > 0) {
-            measuredSignals++;
-            if (real.cpu.load >= 90) score -= 12;
-          }
-          if (real.cpu.temperatureAvailable && real.cpu.temperature > 0) {
-            measuredSignals++;
-            if (real.cpu.temperature >= 90) score -= 22;
-            else if (real.cpu.temperature >= 80) score -= 10;
-          }
-          if (real.gpu.temperatureAvailable && real.gpu.temperature > 0) {
-            measuredSignals++;
-            if (real.gpu.temperature >= 88) score -= 18;
-            else if (real.gpu.temperature >= 80) score -= 8;
-          }
-          const sysDisk = real.disks.find((d) => d.isSystemDisk && d.capacityGB > 0) ?? real.disks.find((d) => d.capacityGB > 0);
-          if (sysDisk && sysDisk.capacityGB > 0) {
-            measuredSignals++;
-            const freePct = (sysDisk.freeSpaceGB / sysDisk.capacityGB) * 100;
-            if (freePct < 8) score -= 15;
-            else if (freePct < 15) score -= 7;
-          }
+          const healthReport = computeRealHealthReport(real);
           setTelemetry({
             ...real,
-            overallScore: measuredSignals > 0 ? Math.max(20, Math.min(100, Math.round(score))) : 0,
+            overallScore: healthReport.score,
           });
         }
       } catch (error) {

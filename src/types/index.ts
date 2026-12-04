@@ -317,11 +317,27 @@ export interface DisplayMonitorEntry {
   resolution: string;
 }
 
+export interface PeripheralCompanionSoftware {
+  name: string;
+  brand: string;
+  isRunning: boolean;
+}
+
+export interface DetectedKeyboardLayoutInfo {
+  layoutStandard: 'ABNT2' | 'ANSI';
+  suggestedSize: '100%' | 'TKL' | '75%' | '60%';
+  hasNumpadLikely: boolean;
+  languageLabel: string;
+  functionKeysCount?: number;
+}
+
 export interface PeripheralInventory {
   available: boolean;
-  keyboards: PeripheralDeviceEntry[];
-  mice: PeripheralDeviceEntry[];
+  keyboards: Array<PeripheralDeviceEntry & { details?: string; deviceId?: string }>;
+  mice: Array<PeripheralDeviceEntry & { details?: string; deviceId?: string }>;
   monitors: DisplayMonitorEntry[];
+  companionSoftware?: PeripheralCompanionSoftware[];
+  keyboardLayout?: DetectedKeyboardLayoutInfo;
 }
 
 export interface SoftwareApp {

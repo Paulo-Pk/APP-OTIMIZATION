@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
@@ -331,14 +332,56 @@ public static class DiskCleanerEngine
                 return new DiskPurgeReport(false, false, categoryKey, 0, 0, 0, 0, affectedItems, errors, Status: "Blocked");
             }
 
-            // The privileged-agent flow currently forwards user confirmation but does not
-            // stop and restart the Windows Update services. Never delete this live cache
-            // while the service lifecycle is unverified.
-            errors.Add("Limpeza bloqueada: esta versão ainda não interrompe e reinicia com segurança os serviços do Windows Update. Nenhum arquivo foi removido.");
-            return new DiskPurgeReport(false, false, categoryKey, 0, 0, 0, 0, affectedItems, errors, Status: "Blocked");
+            if (!OperatingSystem.IsWindows())
+            {
+                errors.Add("A limpeza do cache do Windows Update só é suportada no Windows.");
+                return new DiskPurgeReport(false, false, categoryKey, 0, 0, 0, 0, affectedItems, errors, Status: "Blocked");
+            }
+
+            if (!UacElevationBridge.IsRunningAsAdministrator())
+            {
+                errors.Add("Execute o PC Control Ultimate como Administrador para limpar o cache do Windows Update.");
+                return new DiskPurgeReport(false, false, categoryKey, 0, 0, 0, 0, affectedItems, errors, Status: "Blocked");
+            }
+
+            bool wuauservStopped = TryRunServiceControl("stop", "wuauserv");
+            bool bitsStopped = TryRunServiceControl("stop", "bits");
+            try
+            {
+                return PurgeAuthorizedDirectory(categoryKey, targetDir);
+            }
+            finally
+            {
+                if (bitsStopped) TryRunServiceControl("start", "bits");
+                if (wuauservStopped) TryRunServiceControl("start", "wuauserv");
+            }
         }
 
         return PurgeAuthorizedDirectory(categoryKey, targetDir);
+    }
+
+    private static bool TryRunServiceControl(string action, string serviceName)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "net",
+                Arguments = $"{action} {serviceName}",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return false;
+            proc.WaitForExit(15000);
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     // Internal path injection is available only to the test assembly via InternalsVisibleTo.

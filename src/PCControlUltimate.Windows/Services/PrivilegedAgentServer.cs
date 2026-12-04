@@ -66,12 +66,12 @@ public class PrivilegedAgentServer : IDisposable
     private bool _disposed;
     private static readonly HttpClient _cloudAiHttpClient = new()
     {
-        Timeout = TimeSpan.FromSeconds(12)
+        Timeout = TimeSpan.FromSeconds(45)
     };
     private const string CloudAiDiagnoseEndpoint = "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/api/ai/diagnose";
 
     public const int DefaultPort = 52194;
-    public const int MaxRequestBodyBytes = 64 * 1024; // 64 KB max payload
+    public const int MaxRequestBodyBytes = 512 * 1024; // 512 KB max payload
     public const int MaxRequestsPerMinute = 1200;
     public const string ExpectedLocalClientHeader = "WPF-Native-v2.4";
 
@@ -246,9 +246,9 @@ public class PrivilegedAgentServer : IDisposable
             "/api/presentmon/capture" => TimeSpan.FromSeconds(135),
             "/api/software/install" or "/api/software/upgrade" or "/api/software/uninstall" => TimeSpan.FromMinutes(5),
             "/api/debloat/purge" or "/api/cleaner/purge-extended" or "/api/cleaner/delete-selected" or "/api/disk/analyze" or "/api/disk/duplicates" => TimeSpan.FromSeconds(120),
-            "/api/debloat/scan" or "/api/cleaner/extended-scan" or "/api/cleaner/preview" or "/api/software/upgrades" or "/api/snapshot/create" or "/api/snapshot/restore" or "/api/diagnostics/repair" => TimeSpan.FromSeconds(60),
-            "/api/drivers" or "/api/drivers/check-updates" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
-            "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" or "/api/processes/monitor" or "/api/startup/list" or "/api/privacy/inspect" or "/api/peripherals/devices" or "/api/ai/diagnose" => TimeSpan.FromSeconds(30),
+            "/api/debloat/scan" or "/api/cleaner/extended-scan" or "/api/cleaner/preview" or "/api/software/upgrades" or "/api/snapshot/create" or "/api/snapshot/restore" or "/api/diagnostics/repair" or "/api/ai/diagnose" => TimeSpan.FromSeconds(60),
+            "/api/drivers" or "/api/drivers/check-updates" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/network/dns-benchmark" or "/api/network/apply-dns" or "/api/network/apply-tcp-gaming" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
+            "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" or "/api/processes/monitor" or "/api/startup/list" or "/api/privacy/inspect" or "/api/peripherals/devices" => TimeSpan.FromSeconds(30),
             _ => TimeSpan.FromSeconds(15)
         };
 
@@ -754,6 +754,13 @@ public class PrivilegedAgentServer : IDisposable
             {
                 var throughput = await _networkDiagnostics.MeasureExternalThroughputAsync(cancellationToken);
                 await SendJsonAsync(res, throughput);
+                return;
+            }
+
+            if (path == "/api/network/dns-benchmark" && req.HttpMethod == "GET")
+            {
+                var dnsReport = await _networkDiagnostics.BenchmarkDnsAndRoutesAsync(cancellationToken);
+                await SendJsonAsync(res, dnsReport);
                 return;
             }
 
@@ -1843,6 +1850,27 @@ public class PrivilegedAgentServer : IDisposable
                             cpuTemperatureAfter = cpuTempAfter,
                             message = installMessage
                         }, installOk ? 200 : 500);
+                        return;
+                    }
+
+                    if (path == "/api/network/apply-dns")
+                    {
+                        string iface = doc.RootElement.TryGetProperty("interfaceName", out var ifEl) ? (ifEl.GetString() ?? "") : "";
+                        string primaryDns = doc.RootElement.TryGetProperty("primaryDns", out var pEl) ? (pEl.GetString() ?? "") : "";
+                        string secondaryDns = doc.RootElement.TryGetProperty("secondaryDns", out var sEl) ? (sEl.GetString() ?? "") : "";
+                        string mode = doc.RootElement.TryGetProperty("mode", out var mEl) ? (mEl.GetString() ?? "static") : "static";
+                        var optResult = await _networkDiagnostics.ApplyWindowsDnsAsync(iface, primaryDns, secondaryDns, mode, cancellationToken);
+                        WriteAuditLog("NETWORK_DNS", $"{(optResult.Success ? "OK" : "FAIL")} mode={mode} dns={primaryDns}/{secondaryDns}: {optResult.Message}");
+                        await SendJsonAsync(res, optResult, optResult.Success ? 200 : (optResult.RequiresAdmin ? 403 : 400));
+                        return;
+                    }
+
+                    if (path == "/api/network/apply-tcp-gaming")
+                    {
+                        bool enable = doc.RootElement.TryGetProperty("enable", out var enEl) && enEl.ValueKind == JsonValueKind.True;
+                        var tcpResult = await _networkDiagnostics.ApplyGamingTcpProfileAsync(enable, cancellationToken);
+                        WriteAuditLog("NETWORK_TCP_GAMING", $"{(tcpResult.Success ? "OK" : "FAIL")} enable={enable}: {tcpResult.Message}");
+                        await SendJsonAsync(res, tcpResult, tcpResult.Success ? 200 : (tcpResult.RequiresAdmin ? 403 : 400));
                         return;
                     }
 

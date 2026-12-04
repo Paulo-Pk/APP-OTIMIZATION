@@ -882,4 +882,420 @@ public class NetworkDiagnosticsService
             VerificationSteps: "Monitoramento contínuo disponível no Network Lab."
         );
     }
+
+    public record ActiveNetworkAdapterInfo(
+        string Id,
+        string Name,
+        string Description,
+        string AdapterType,
+        double SpeedMbps,
+        IReadOnlyList<string> CurrentDnsServers,
+        string GatewayIp,
+        double? GatewayPingMs,
+        bool IsPrimary
+    );
+
+    public record DnsBenchmarkEntry(
+        string Id,
+        string Provider,
+        string DnsIp,
+        string SecondaryIp,
+        string Description,
+        double? ResolveTimeMs,
+        double? MinMs,
+        double? MaxMs,
+        int SuccessRatePercent,
+        string Status,
+        bool IsSuccess,
+        bool IsSystemDefault
+    );
+
+    public record GamingTcpStatus(
+        bool IsApplied,
+        bool NetworkThrottlingDisabled,
+        bool TcpNoDelayActive,
+        string ActiveInterfaceName
+    );
+
+    public record DnsAndRouteBenchmarkReport(
+        IReadOnlyList<ActiveNetworkAdapterInfo> Adapters,
+        IReadOnlyList<DnsBenchmarkEntry> Results,
+        DnsBenchmarkEntry? Recommended,
+        GamingTcpStatus TcpStatus,
+        IReadOnlyList<string> TestedDomains
+    );
+
+    public record NetworkOptimizationResult(
+        bool Success,
+        string Message,
+        bool RequiresAdmin = false
+    );
+
+    private static readonly HashSet<string> AllowedPublicDnsIps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "1.1.1.1", "1.0.0.1",
+        "8.8.8.8", "8.8.4.4",
+        "9.9.9.9", "149.112.112.112",
+        "208.67.222.222", "208.67.220.220",
+        "94.140.14.14", "94.140.15.15"
+    };
+
+    public async Task<DnsAndRouteBenchmarkReport> BenchmarkDnsAndRoutesAsync(CancellationToken ct = default)
+    {
+        var adapters = await InspectActiveAdaptersAsync(ct);
+        var primaryAdapter = adapters.FirstOrDefault(a => a.IsPrimary) ?? adapters.FirstOrDefault();
+
+        var candidates = new (string Id, string Provider, string Primary, string Secondary, string Desc, bool IsDefault)[]
+        {
+            ("cloudflare", "Cloudflare", "1.1.1.1", "1.0.0.1", "Anycast global de baixa latência (foco em velocidade)", false),
+            ("google", "Google Public DNS", "8.8.8.8", "8.8.4.4", "Rede global estável com alta redundância", false),
+            ("quad9", "Quad9 Security", "9.9.9.9", "149.112.112.112", "Anycast com proteção contra domínios maliciosos", false),
+            ("opendns", "Cisco OpenDNS", "208.67.222.222", "208.67.220.220", "Boa estabilidade e cobertura na América Latina", false),
+            ("adguard", "AdGuard DNS", "94.140.14.14", "94.140.15.15", "Resolução limpa com filtragem de rastreadores", false),
+            ("system", "DNS Atual do Adaptador", primaryAdapter?.CurrentDnsServers.FirstOrDefault() ?? "DHCP", primaryAdapter?.CurrentDnsServers.Skip(1).FirstOrDefault() ?? "", "Configuração atualmente ativa na sua placa de rede", true),
+        };
+
+        var probeDomains = new[] { "steampowered.com", "riotgames.com", "epicgames.com" };
+
+        var benchmarkTasks = candidates.Select(async c =>
+        {
+            var times = new List<double>();
+            foreach (var domain in probeDomains)
+            {
+                ct.ThrowIfCancellationRequested();
+                double? elapsed;
+                if (c.IsDefault && (string.IsNullOrWhiteSpace(c.Primary) || c.Primary == "DHCP"))
+                {
+                    var sysProbe = await MeasureDnsResolutionAsync(domain, ct);
+                    elapsed = sysProbe.LatencyMs;
+                }
+                else
+                {
+                    elapsed = await ProbeUdpDnsServerAsync(c.Primary, domain, 2000, ct);
+                }
+
+                if (elapsed.HasValue) times.Add(elapsed.Value);
+            }
+
+            if (times.Count == 0)
+            {
+                return new DnsBenchmarkEntry(
+                    c.Id, c.Provider, c.Primary, c.Secondary, c.Desc,
+                    null, null, null, 0, "Indisponível / Bloqueado", false, c.IsDefault);
+            }
+
+            times.Sort();
+            double median = Math.Round(times[times.Count / 2], 1);
+            int rate = (int)Math.Round(times.Count * 100.0 / probeDomains.Length);
+            return new DnsBenchmarkEntry(
+                c.Id, c.Provider, c.Primary, c.Secondary, c.Desc,
+                median, Math.Round(times[0], 1), Math.Round(times[^1], 1),
+                rate, $"Resolvido ({times.Count}/{probeDomains.Length} domínios de jogos)", true, c.IsDefault);
+        });
+
+        var results = (await Task.WhenAll(benchmarkTasks))
+            .OrderBy(r => r.ResolveTimeMs.HasValue ? 0 : 1)
+            .ThenBy(r => r.ResolveTimeMs ?? double.MaxValue)
+            .ToList();
+
+        var recommended = results.FirstOrDefault(r => r.IsSuccess && !r.IsSystemDefault);
+        var tcpStatus = InspectGamingTcpStatus(primaryAdapter?.Id, primaryAdapter?.Name ?? "Adaptador Ativo");
+
+        return new DnsAndRouteBenchmarkReport(adapters, results, recommended, tcpStatus, probeDomains);
+    }
+
+    private static async Task<IReadOnlyList<ActiveNetworkAdapterInfo>> InspectActiveAdaptersAsync(CancellationToken ct)
+    {
+        var list = new List<ActiveNetworkAdapterInfo>();
+        try
+        {
+            var nics = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up
+                            && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
+                            && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
+                .ToList();
+
+            foreach (var nic in nics)
+            {
+                var ipProps = nic.GetIPProperties();
+                var gateway = ipProps.GatewayAddresses
+                    .Select(g => g.Address)
+                    .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.Any.Equals(a));
+
+                if (gateway == null) continue;
+
+                var dnsServers = ipProps.DnsAddresses
+                    .Where(a => a.AddressFamily == AddressFamily.InterNetwork)
+                    .Select(a => a.ToString())
+                    .Distinct()
+                    .ToList();
+
+                double? gwPing = null;
+                try
+                {
+                    using var ping = new Ping();
+                    var reply = await ping.SendPingAsync(gateway, 800);
+                    if (reply.Status == IPStatus.Success) gwPing = reply.RoundtripTime;
+                }
+                catch { }
+
+                string adapterType = nic.NetworkInterfaceType switch
+                {
+                    NetworkInterfaceType.Wireless80211 => "Wi-Fi",
+                    NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetT => "Ethernet (Cabo)",
+                    _ => nic.NetworkInterfaceType.ToString()
+                };
+
+                double speedMbps = nic.Speed > 0 ? Math.Round(nic.Speed / 1_000_000.0, 0) : 0;
+
+                list.Add(new ActiveNetworkAdapterInfo(
+                    Id: nic.Id,
+                    Name: nic.Name,
+                    Description: nic.Description,
+                    AdapterType: adapterType,
+                    SpeedMbps: speedMbps,
+                    CurrentDnsServers: dnsServers,
+                    GatewayIp: gateway.ToString(),
+                    GatewayPingMs: gwPing,
+                    IsPrimary: false
+                ));
+            }
+        }
+        catch { }
+
+        // Prefer Ethernet with fastest link as primary if multiple active gateways exist
+        var ordered = list
+            .OrderByDescending(a => a.AdapterType.StartsWith("Ethernet", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(a => a.SpeedMbps)
+            .ToList();
+
+        if (ordered.Count > 0)
+        {
+            ordered[0] = ordered[0] with { IsPrimary = true };
+        }
+        return ordered;
+    }
+
+    private static async Task<double?> ProbeUdpDnsServerAsync(string dnsServerIp, string domain, int timeoutMs, CancellationToken ct)
+    {
+        if (!IPAddress.TryParse(dnsServerIp, out var serverAddr)) return null;
+        try
+        {
+            byte[] query = BuildDnsQueryPacket(domain);
+            using var udp = new UdpClient(serverAddr.AddressFamily);
+            udp.Connect(new IPEndPoint(serverAddr, 53));
+
+            var sw = Stopwatch.StartNew();
+            await udp.SendAsync(query, query.Length);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeoutMs);
+            var result = await udp.ReceiveAsync(timeoutCts.Token);
+            sw.Stop();
+
+            if (result.Buffer.Length >= 12 && result.Buffer[0] == query[0] && result.Buffer[1] == query[1])
+            {
+                return Math.Max(0.5, Math.Round(sw.Elapsed.TotalMilliseconds, 1));
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[] BuildDnsQueryPacket(string domain)
+    {
+        var packet = new List<byte>(64);
+        ushort txId = (ushort)Random.Shared.Next(1, 65535);
+        packet.Add((byte)(txId >> 8));
+        packet.Add((byte)(txId & 0xFF));
+        // Standard recursive query flags: 0x0100, QDCOUNT=1
+        packet.AddRange(new byte[] { 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
+        foreach (var label in domain.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            byte[] bytes = System.Text.Encoding.ASCII.GetBytes(label);
+            packet.Add((byte)bytes.Length);
+            packet.AddRange(bytes);
+        }
+        packet.Add(0x00); // root label
+        packet.AddRange(new byte[] { 0x00, 0x01, 0x00, 0x01 }); // QTYPE=A, QCLASS=IN
+        return packet.ToArray();
+    }
+
+    public static GamingTcpStatus InspectGamingTcpStatus(string? activeAdapterGuid, string activeInterfaceName)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new GamingTcpStatus(false, false, false, activeInterfaceName);
+
+        bool throttlingDisabled = false;
+        bool tcpNoDelay = false;
+        try
+        {
+            using var mmKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", false);
+            if (mmKey?.GetValue("NetworkThrottlingIndex") is int nti && unchecked((uint)nti) == 0xFFFFFFFF)
+            {
+                throttlingDisabled = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(activeAdapterGuid))
+            {
+                using var ifKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    $@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{activeAdapterGuid}", false);
+                if (ifKey != null)
+                {
+                    int ack = Convert.ToInt32(ifKey.GetValue("TcpAckFrequency") ?? 0);
+                    int noDelay = Convert.ToInt32(ifKey.GetValue("TCPNoDelay") ?? 0);
+                    tcpNoDelay = ack == 1 && noDelay == 1;
+                }
+            }
+        }
+        catch { }
+
+        return new GamingTcpStatus(
+            IsApplied: throttlingDisabled && tcpNoDelay,
+            NetworkThrottlingDisabled: throttlingDisabled,
+            TcpNoDelayActive: tcpNoDelay,
+            ActiveInterfaceName: activeInterfaceName
+        );
+    }
+
+    public async Task<NetworkOptimizationResult> ApplyWindowsDnsAsync(
+        string? interfaceName,
+        string? primaryDns,
+        string? secondaryDns,
+        string mode,
+        CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new NetworkOptimizationResult(false, "Alteração de DNS disponível apenas no Windows.");
+
+        if (!UacElevationBridge.IsRunningAsAdministrator())
+            return new NetworkOptimizationResult(false, "Execute o PC Control Ultimate como Administrador para alterar o DNS do adaptador.", RequiresAdmin: true);
+
+        var adapters = await InspectActiveAdaptersAsync(ct);
+        var targetAdapter = !string.IsNullOrWhiteSpace(interfaceName)
+            ? adapters.FirstOrDefault(a => string.Equals(a.Name, interfaceName.Trim(), StringComparison.OrdinalIgnoreCase))
+            : adapters.FirstOrDefault(a => a.IsPrimary) ?? adapters.FirstOrDefault();
+
+        if (targetAdapter == null)
+            return new NetworkOptimizationResult(false, "Nenhum adaptador de rede ativo com gateway IPv4 foi encontrado.");
+
+        string safeName = targetAdapter.Name.Replace("\"", "");
+        if (string.Equals(mode, "dhcp", StringComparison.OrdinalIgnoreCase))
+        {
+            var (ok, output) = await RunNetshOrIpconfigAsync("netsh", $"interface ipv4 set dnsservers name=\"{safeName}\" source=dhcp", ct);
+            await RunNetshOrIpconfigAsync("ipconfig", "/flushdns", ct);
+            return ok
+                ? new NetworkOptimizationResult(true, $"DNS do adaptador \"{targetAdapter.Name}\" restaurado para automático (DHCP) e cache DNS limpo.")
+                : new NetworkOptimizationResult(false, $"Falha ao restaurar DNS para DHCP: {output}");
+        }
+
+        string pDns = (primaryDns ?? "").Trim();
+        string sDns = (secondaryDns ?? "").Trim();
+        if (!AllowedPublicDnsIps.Contains(pDns) || (!string.IsNullOrEmpty(sDns) && !AllowedPublicDnsIps.Contains(sDns)))
+            return new NetworkOptimizationResult(false, "Endereço DNS fora da lista de servidores verificados.");
+
+        var (ok1, out1) = await RunNetshOrIpconfigAsync("netsh", $"interface ipv4 set dnsservers name=\"{safeName}\" static {pDns} primary validate=no", ct);
+        if (!ok1)
+            return new NetworkOptimizationResult(false, $"Não foi possível aplicar DNS primário {pDns}: {out1}");
+
+        if (!string.IsNullOrEmpty(sDns))
+        {
+            await RunNetshOrIpconfigAsync("netsh", $"interface ipv4 add dnsservers name=\"{safeName}\" {sDns} index=2 validate=no", ct);
+        }
+
+        await RunNetshOrIpconfigAsync("ipconfig", "/flushdns", ct);
+        return new NetworkOptimizationResult(
+            true,
+            $"DNS {pDns}{(string.IsNullOrEmpty(sDns) ? "" : $" / {sDns}")} aplicado no adaptador \"{targetAdapter.Name}\" e cache DNS limpo.");
+    }
+
+    public async Task<NetworkOptimizationResult> ApplyGamingTcpProfileAsync(bool enable, CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new NetworkOptimizationResult(false, "Ajustes TCP/IP nativos disponíveis apenas no Windows.");
+
+        if (!UacElevationBridge.IsRunningAsAdministrator())
+            return new NetworkOptimizationResult(false, "Execute o PC Control Ultimate como Administrador para aplicar ou restaurar os ajustes TCP.", RequiresAdmin: true);
+
+        try
+        {
+            var adapters = await InspectActiveAdaptersAsync(ct);
+            var primary = adapters.FirstOrDefault(a => a.IsPrimary) ?? adapters.FirstOrDefault();
+
+            using (var mmKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
+                @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", true))
+            {
+                if (enable)
+                {
+                    mmKey.SetValue("NetworkThrottlingIndex", unchecked((int)0xFFFFFFFF), Microsoft.Win32.RegistryValueKind.DWord);
+                    mmKey.SetValue("SystemResponsiveness", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+                else
+                {
+                    mmKey.SetValue("NetworkThrottlingIndex", 10, Microsoft.Win32.RegistryValueKind.DWord);
+                    mmKey.SetValue("SystemResponsiveness", 20, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+            }
+
+            if (primary != null && !string.IsNullOrWhiteSpace(primary.Id))
+            {
+                using var ifKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    $@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{primary.Id}", true);
+                if (ifKey != null)
+                {
+                    if (enable)
+                    {
+                        ifKey.SetValue("TcpAckFrequency", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                        ifKey.SetValue("TCPNoDelay", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                    }
+                    else
+                    {
+                        ifKey.DeleteValue("TcpAckFrequency", false);
+                        ifKey.DeleteValue("TCPNoDelay", false);
+                    }
+                }
+            }
+
+            await RunNetshOrIpconfigAsync("ipconfig", "/flushdns", ct);
+
+            return new NetworkOptimizationResult(
+                true,
+                enable
+                    ? $"Perfil TCP para jogos ativado (NetworkThrottlingIndex desativado, TcpAckFrequency=1 e TCPNoDelay=1 em \"{primary?.Name ?? "adaptador ativo"}\") + cache DNS limpo."
+                    : "Configurações TCP/IP restauradas para o padrão original do Windows e cache DNS limpo.");
+        }
+        catch (Exception ex)
+        {
+            return new NetworkOptimizationResult(false, $"Falha ao atualizar ajustes TCP do Windows: {ex.Message}");
+        }
+    }
+
+    private static async Task<(bool Success, string Output)> RunNetshOrIpconfigAsync(string fileName, string arguments, CancellationToken ct)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return (false, "Falha ao iniciar processo.");
+            string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+            string stderr = await proc.StandardError.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+            return (proc.ExitCode == 0, string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim());
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
 }

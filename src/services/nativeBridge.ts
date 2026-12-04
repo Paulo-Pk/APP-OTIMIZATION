@@ -767,6 +767,188 @@ class NativeBridgeService {
     }
   }
 
+  public async benchmarkDnsAndAdapters(): Promise<{
+    source: 'windows_agent' | 'cloud_preview';
+    adapters: Array<{
+      id: string;
+      name: string;
+      description: string;
+      adapterType: string;
+      speedMbps: number;
+      currentDnsServers: string[];
+      gatewayIp: string;
+      gatewayPingMs: number | null;
+      isPrimary: boolean;
+    }>;
+    results: Array<{
+      id: string;
+      provider: string;
+      dnsIp: string;
+      secondaryIp: string;
+      description: string;
+      resolveTimeMs: number | null;
+      minMs: number | null;
+      maxMs: number | null;
+      successRatePercent: number;
+      status: string;
+      isSuccess: boolean;
+      isSystemDefault: boolean;
+    }>;
+    recommended: {
+      id: string;
+      provider: string;
+      dnsIp: string;
+      secondaryIp: string;
+      resolveTimeMs: number | null;
+    } | null;
+    tcpStatus: {
+      isApplied: boolean;
+      networkThrottlingDisabled: boolean;
+      tcpNoDelayActive: boolean;
+      activeInterfaceName: string;
+    } | null;
+    testedDomains: string[];
+  } | null> {
+    const read = (obj: any, key: string) => obj?.[key] ?? obj?.[key.charAt(0).toUpperCase() + key.slice(1)];
+
+    const normalizePayload = (data: any, source: 'windows_agent' | 'cloud_preview') => {
+      const rawAdapters = read(data, 'adapters');
+      const rawResults = read(data, 'results');
+      const rawRec = read(data, 'recommended');
+      const rawTcp = read(data, 'tcpStatus');
+      const rawDomains = read(data, 'testedDomains');
+
+      return {
+        source,
+        adapters: (Array.isArray(rawAdapters) ? rawAdapters : []).map((a: any) => ({
+          id: String(read(a, 'id') || ''),
+          name: String(read(a, 'name') || ''),
+          description: String(read(a, 'description') || ''),
+          adapterType: String(read(a, 'adapterType') || 'Rede'),
+          speedMbps: Number(read(a, 'speedMbps') || 0),
+          currentDnsServers: Array.isArray(read(a, 'currentDnsServers'))
+            ? read(a, 'currentDnsServers').map(String)
+            : [],
+          gatewayIp: String(read(a, 'gatewayIp') || ''),
+          gatewayPingMs: read(a, 'gatewayPingMs') == null ? null : Number(read(a, 'gatewayPingMs')),
+          isPrimary: Boolean(read(a, 'isPrimary')),
+        })),
+        results: (Array.isArray(rawResults) ? rawResults : []).map((r: any) => ({
+          id: String(read(r, 'id') || ''),
+          provider: String(read(r, 'provider') || ''),
+          dnsIp: String(read(r, 'dnsIp') || ''),
+          secondaryIp: String(read(r, 'secondaryIp') || ''),
+          description: String(read(r, 'description') || ''),
+          resolveTimeMs: read(r, 'resolveTimeMs') == null ? null : Number(read(r, 'resolveTimeMs')),
+          minMs: read(r, 'minMs') == null ? null : Number(read(r, 'minMs')),
+          maxMs: read(r, 'maxMs') == null ? null : Number(read(r, 'maxMs')),
+          successRatePercent: Number(read(r, 'successRatePercent') || 0),
+          status: String(read(r, 'status') || ''),
+          isSuccess: Boolean(read(r, 'isSuccess')),
+          isSystemDefault: Boolean(read(r, 'isSystemDefault')),
+        })),
+        recommended: rawRec
+          ? {
+              id: String(read(rawRec, 'id') || ''),
+              provider: String(read(rawRec, 'provider') || ''),
+              dnsIp: String(read(rawRec, 'dnsIp') || ''),
+              secondaryIp: String(read(rawRec, 'secondaryIp') || ''),
+              resolveTimeMs: read(rawRec, 'resolveTimeMs') == null ? null : Number(read(rawRec, 'resolveTimeMs')),
+            }
+          : null,
+        tcpStatus: rawTcp
+          ? {
+              isApplied: Boolean(read(rawTcp, 'isApplied')),
+              networkThrottlingDisabled: Boolean(read(rawTcp, 'networkThrottlingDisabled')),
+              tcpNoDelayActive: Boolean(read(rawTcp, 'tcpNoDelayActive')),
+              activeInterfaceName: String(read(rawTcp, 'activeInterfaceName') || ''),
+            }
+          : null,
+        testedDomains: Array.isArray(rawDomains) ? rawDomains.map(String) : [],
+      };
+    };
+
+    if (this.agentStatus.isConnected) {
+      try {
+        const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/network/dns-benchmark`, {
+          headers: this.getAuthHeaders(),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          return normalizePayload(data, 'windows_agent');
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    try {
+      const res = await fetch('/api/network/dns-benchmark');
+      if (res.ok) {
+        const data = await res.json();
+        return normalizePayload(data, 'cloud_preview');
+      }
+    } catch {
+      // unavailable
+    }
+    return null;
+  }
+
+  public async applyWindowsDns(params: {
+    interfaceName?: string;
+    primaryDns?: string;
+    secondaryDns?: string;
+    mode: 'static' | 'dhcp';
+  }): Promise<{ success: boolean; message: string; requiresAdmin?: boolean }> {
+    if (!this.agentStatus.isConnected) {
+      return {
+        success: false,
+        message: 'Execute o aplicativo Windows (PC Control Ultimate) para aplicar alterações de DNS na sua placa de rede.',
+      };
+    }
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/network/apply-dns`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify(params),
+      });
+      const data = await res.json().catch(() => ({}));
+      return {
+        success: res.ok && Boolean(data.success ?? data.Success),
+        message: String(data.message ?? data.Message ?? (res.ok ? 'DNS atualizado.' : `Erro HTTP ${res.status}`)),
+        requiresAdmin: Boolean(data.requiresAdmin ?? data.RequiresAdmin),
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Falha de comunicação com o agente Windows.' };
+    }
+  }
+
+  public async applyGamingTcpOptimization(
+    enable: boolean
+  ): Promise<{ success: boolean; message: string; requiresAdmin?: boolean }> {
+    if (!this.agentStatus.isConnected) {
+      return {
+        success: false,
+        message: 'Execute o aplicativo Windows (PC Control Ultimate) para aplicar ou restaurar ajustes TCP/IP.',
+      };
+    }
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/network/apply-tcp-gaming`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({ enable }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return {
+        success: res.ok && Boolean(data.success ?? data.Success),
+        message: String(data.message ?? data.Message ?? (res.ok ? 'Perfil TCP atualizado.' : `Erro HTTP ${res.status}`)),
+        requiresAdmin: Boolean(data.requiresAdmin ?? data.RequiresAdmin),
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Falha de comunicação com o agente Windows.' };
+    }
+  }
+
   public async runRealNetworkDiagnostics(): Promise<any | null> {
     if (!this.agentStatus.isConnected) return null;
 
@@ -1077,12 +1259,14 @@ class NativeBridgeService {
       });
       if (!res.ok) return null;
       const data = await res.json();
-      const mapDevices = (raw: any): PeripheralDeviceEntry[] =>
+      const mapDevices = (raw: any) =>
         (Array.isArray(raw) ? raw : []).map((d: any) => ({
           name: String(d?.name ?? d?.Name ?? 'Dispositivo'),
           manufacturer: String(d?.manufacturer ?? d?.Manufacturer ?? 'Não informado'),
           connectionType: String(d?.connectionType ?? d?.ConnectionType ?? 'USB / Integrado'),
           status: String(d?.status ?? d?.Status ?? 'OK'),
+          details: String(d?.details ?? d?.Details ?? ''),
+          deviceId: String(d?.deviceId ?? d?.DeviceId ?? ''),
         }));
       const rawMonitors = data?.monitors ?? data?.Monitors ?? [];
       const monitors: DisplayMonitorEntry[] = (Array.isArray(rawMonitors) ? rawMonitors : []).map((m: any) => {
@@ -1101,11 +1285,36 @@ class NativeBridgeService {
           resolution: String(m?.resolution ?? m?.Resolution ?? (w > 0 && h > 0 ? `${w}x${h}` : '')),
         };
       });
+      const rawSw = data?.companionSoftware ?? data?.CompanionSoftware ?? [];
+      const companionSoftware = (Array.isArray(rawSw) ? rawSw : []).map((s: any) => ({
+        name: String(s?.name ?? s?.Name ?? ''),
+        brand: String(s?.brand ?? s?.Brand ?? ''),
+        isRunning: Boolean(s?.isRunning ?? s?.IsRunning),
+      }));
+      const rawKbLayout = data?.keyboardLayout ?? data?.KeyboardLayout;
+      const keyboardLayout = rawKbLayout
+        ? {
+            layoutStandard: (String(rawKbLayout.layoutStandard ?? rawKbLayout.LayoutStandard ?? 'ABNT2') === 'ANSI'
+              ? 'ANSI'
+              : 'ABNT2') as 'ABNT2' | 'ANSI',
+            suggestedSize: (['100%', 'TKL', '75%', '60%'].includes(
+              String(rawKbLayout.suggestedSize ?? rawKbLayout.SuggestedSize ?? '100%')
+            )
+              ? String(rawKbLayout.suggestedSize ?? rawKbLayout.SuggestedSize)
+              : '100%') as '100%' | 'TKL' | '75%' | '60%',
+            hasNumpadLikely: Boolean(rawKbLayout.hasNumpadLikely ?? rawKbLayout.HasNumpadLikely ?? true),
+            languageLabel: String(rawKbLayout.languageLabel ?? rawKbLayout.LanguageLabel ?? 'Português Brasil (ABNT2)'),
+            functionKeysCount: Number(rawKbLayout.functionKeysCount ?? rawKbLayout.FunctionKeysCount ?? 12),
+          }
+        : undefined;
+
       return {
         available: Boolean(data?.available ?? data?.Available ?? true),
         keyboards: mapDevices(data?.keyboards ?? data?.Keyboards),
         mice: mapDevices(data?.mice ?? data?.Mice),
         monitors,
+        companionSoftware,
+        keyboardLayout,
       };
     } catch {
       return null;

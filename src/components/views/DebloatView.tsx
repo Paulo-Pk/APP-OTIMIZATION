@@ -14,6 +14,8 @@ import {
   Eye,
   Plus,
   RefreshCw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { nativeBridge } from '../../services/nativeBridge';
@@ -48,6 +50,16 @@ export const DebloatView: React.FC = () => {
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState<boolean>(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   // --- Tab 2: Extended Browsers / Apps / Games + File Preview ---
   const [extendedCategories, setExtendedCategories] = useState<any[]>([]);
@@ -294,7 +306,7 @@ export const DebloatView: React.FC = () => {
         setCleanWasPartial(skipLocked > 0 || skipExcl > 0);
         setNoticeMessage(`Recibo registrado: ${delCount} arquivo(s) removido(s), ${formatBytes(freed)} liberados, ${skipLocked} bloqueado(s) e ${skipExcl} protegido(s)/excluído(s).`);
         setPreviewCategory(null);
-        await loadExtended();
+        await Promise.all([loadExtended(), scanNow()]);
         if (activeSubTab === 'duplicates') {
           setSelectedDuplicatePaths(new Set());
         }
@@ -400,38 +412,46 @@ export const DebloatView: React.FC = () => {
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Top Banner */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-5 rounded-xl bg-gradient-to-r from-[#121522] via-[#161a29] to-[#0f111a] border border-purple-900/30">
+      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-5 rounded-xl bg-[#0f121b] border border-slate-800">
         <div>
-          <div className="flex items-center gap-2 text-xs uppercase tracking-wider text-purple-400 font-bold">
-            <Trash2 className="w-4 h-4" /> {t.debloat.subtitle}
+          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-purple-400 font-semibold">
+            <Trash2 className="w-3.5 h-3.5" /> {t.debloat.subtitle}
           </div>
-          <h1 className="text-xl font-black text-white mt-0.5">{t.debloat.title}</h1>
+          <h1 className="text-xl font-bold text-white mt-0.5">{t.debloat.title}</h1>
           <p className="text-xs text-slate-400 mt-1 max-w-xl leading-relaxed">
-            {t.debloat.description}
+            Remova arquivos temporários e caches acumulados com leitura real em disco.
           </p>
         </div>
 
         {activeSubTab === 'system' && (
-          <div className="flex items-center gap-3">
-            <div className="text-right font-mono text-xs hidden sm:block">
-              <span className="text-slate-500 block text-[10px] uppercase">{t.debloat.estimatedSpaceLabel}</span>
-              <span className="text-lg font-bold text-purple-300">{formatBytes(selectedBytes)}</span>
+          <div className="flex items-center gap-4">
+            <div className="text-right hidden sm:block">
+              <span className="text-slate-500 block text-[10px] uppercase tracking-wider">{t.debloat.estimatedSpaceLabel}</span>
+              <span className="text-lg font-bold font-mono tabular-nums text-purple-300">{formatBytes(selectedBytes)}</span>
             </div>
 
             <button
               onClick={handleStartCleanRequest}
               disabled={isCleaning || isScanning || !scan || selectedBytes === 0}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 disabled:opacity-50"
+              className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Sparkles className="w-4 h-4 fill-current" />
+              <Sparkles className="w-3.5 h-3.5" />
               <span>{isCleaning ? t.debloat.cleaningProgress : t.debloat.cleanButton}</span>
             </button>
           </div>
         )}
       </div>
 
-      {/* Sub-tabs Bar (exact existing tab style) */}
-      <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#0f121b] border border-slate-800">
+      {/* Single Top Safety Notice (replaces per-item repetition) */}
+      <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/20 text-xs text-emerald-300/90">
+        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+        <span>
+          Proteção ativa: arquivos essenciais do sistema, documentos pessoais, senhas, cookies e pastas pessoais de jogos nunca são tocados.
+        </span>
+      </div>
+
+      {/* Sub-tabs Bar */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2">
         {subTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeSubTab === tab.id;
@@ -439,10 +459,10 @@ export const DebloatView: React.FC = () => {
             <button
               key={tab.id}
               onClick={() => setActiveSubTab(tab.id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 isActive
-                  ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30 border border-purple-400/40'
-                  : 'bg-[#151926] text-slate-400 hover:text-slate-200 border border-slate-800'
+                  ? 'bg-purple-600/20 text-purple-200 border border-purple-500/40'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-[#141825] border border-transparent'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -512,72 +532,105 @@ export const DebloatView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 1: SYSTEM CLEANUP (Preserved 100% + Preview Button) */}
+      {/* TAB 1: SYSTEM CLEANUP */}
       {activeSubTab === 'system' && (
-        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs">
-            <span className="font-bold text-white uppercase tracking-wider">
-              {t.debloat.itemsTitle}
-            </span>
-            <span className="text-slate-400 font-mono">
-              {isScanning ? 'Verificando pastas...' : scan ? `Encontrado: ${formatBytes(categories.reduce((acc, c) => acc + c.estimatedBytes, 0))}` : 'Faça uma verificação para ver o espaço real'}
-            </span>
-            <button onClick={() => void scanNow()} disabled={isScanning || isCleaning} className="px-3 py-1.5 rounded-md bg-[#171b2a] border border-slate-700 text-slate-200 disabled:opacity-50 cursor-pointer">
-              {isScanning ? 'Verificando...' : 'Verificar novamente'}
-            </button>
+        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800 text-xs">
+            <div className="flex items-center gap-3">
+              <span className="font-semibold text-white">
+                {t.debloat.itemsTitle}
+              </span>
+              <span className="text-slate-400 font-mono tabular-nums">
+                {isScanning
+                  ? 'Verificando...'
+                  : scan
+                  ? `Total disponível: ${formatBytes(categories.reduce((acc, c) => acc + c.estimatedBytes, 0))}`
+                  : 'Agente desconectado'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedIds(
+                    selectedIds.size === categories.length
+                      ? new Set()
+                      : new Set(categories.map((c) => c.id))
+                  )
+                }
+                className="px-2.5 py-1.5 rounded-md text-slate-400 hover:text-white text-[11px] cursor-pointer transition-colors"
+              >
+                {selectedIds.size === categories.length ? 'Desmarcar tudo' : 'Selecionar tudo'}
+              </button>
+              <button
+                onClick={() => void scanNow()}
+                disabled={isScanning || isCleaning}
+                className="px-3 py-1.5 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-200 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3 h-3 ${isScanning ? 'animate-spin' : ''}`} />
+                <span>{isScanning ? 'Verificando...' : 'Reescanear'}</span>
+              </button>
+            </div>
           </div>
 
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-slate-800/70">
             {categories.map((c) => {
               const isSelected = selectedIds.has(c.id);
+              const isExpanded = expandedIds.has(c.id);
               return (
-                <div
-                  key={c.id}
-                  onClick={() => toggleSelect(c.id)}
-                  className="py-3.5 flex items-center justify-between gap-4 cursor-pointer group hover:bg-[#121522] px-2 rounded-lg transition-colors"
-                >
-                  <div className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => toggleSelect(c.id)}
-                      className="mt-1 w-4 h-4 rounded text-purple-600 focus:ring-0 bg-[#0a0c13] border-slate-700 cursor-pointer"
-                    />
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-white text-xs group-hover:text-purple-300 transition-colors">
-                          {c.name}
-                        </span>
-                        {c.isSafe && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                            {t.debloat.safeNotice}
-                          </span>
-                        )}
+                <div key={c.id} className="py-3 transition-colors">
+                  <div
+                    onClick={() => toggleSelect(c.id)}
+                    className="flex items-center justify-between gap-4 cursor-pointer group hover:bg-[#131724] px-2.5 py-1.5 rounded-lg"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={() => toggleSelect(c.id)}
+                        className="w-4 h-4 rounded text-purple-600 focus:ring-0 bg-[#0a0c13] border-slate-700 cursor-pointer shrink-0"
+                      />
+                      <span className="font-medium text-slate-100 text-xs group-hover:text-purple-300 transition-colors truncate">
+                        {c.name}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExpand(c.id);
+                        }}
+                        className="px-2 py-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-[#1a1f30] text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <span>Detalhes</span>
+                        {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleOpenPreview(c.id, c.name);
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-300 text-[11px] flex items-center gap-1 cursor-pointer"
+                        title="Pré-visualizar arquivos antes de excluir"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>Ver arquivos</span>
+                      </button>
+                      <div className="font-mono font-semibold tabular-nums text-slate-200 text-xs w-20 text-right">
+                        {scan ? formatBytes(c.estimatedBytes) : '—'}
                       </div>
-                      <p className="text-slate-400 text-xs leading-relaxed max-w-2xl">
-                        {c.description}
-                      </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleOpenPreview(c.id, c.name);
-                      }}
-                      className="px-2.5 py-1 rounded-md bg-[#171b2a] hover:bg-[#1e2438] border border-slate-700 text-slate-300 text-[11px] flex items-center gap-1 cursor-pointer"
-                      title="Pré-visualizar arquivos antes de excluir"
-                    >
-                      <Eye className="w-3 h-3" />
-                      <span>Ver arquivos</span>
-                    </button>
-                    <div className="font-mono font-bold text-slate-300 text-xs w-20 text-right">
-                      {scan ? formatBytes(c.estimatedBytes) : 'N/D'}
+                  {isExpanded && (
+                    <div className="mt-1.5 ml-9 mr-2.5 px-3 py-2.5 rounded-lg bg-[#0b0e16] border border-slate-800/80 text-xs text-slate-400 leading-relaxed">
+                      {c.description}
                     </div>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -587,20 +640,15 @@ export const DebloatView: React.FC = () => {
 
       {/* TAB 2: EXTENDED CLEANER (Browsers, Apps, Games, Shader Caches, Crash Dumps) */}
       {activeSubTab === 'extended' && (
-        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
-            <div>
-              <span className="font-bold text-white uppercase tracking-wider block">
-                Caches de Navegadores, Aplicativos e Jogos
-              </span>
-              <span className="text-slate-400">
-                Somente pastas de cache/logs — cookies, logins, históricos, documentos pessoais e saves de jogos são sempre preservados.
-              </span>
-            </div>
+        <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800 text-xs">
+            <span className="font-semibold text-white">
+              Caches de Navegadores, Aplicativos e Jogos
+            </span>
             <button
               onClick={() => void loadExtended()}
               disabled={isLoadingExtended}
-              className="px-3 py-1.5 rounded-md bg-[#171b2a] border border-slate-700 text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-3 py-1.5 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingExtended ? 'animate-spin' : ''}`} />
               <span>{isLoadingExtended ? 'Analisando...' : 'Atualizar leitura'}</span>
@@ -609,10 +657,10 @@ export const DebloatView: React.FC = () => {
 
           {extendedCategories.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-400 bg-[#0a0c13] rounded-lg border border-slate-800">
-              {isLoadingExtended ? 'Consultando caches reais no agente Windows...' : 'Nenhuma categoria estendida carregada. Conecte o agente Windows e clique em "Atualizar leitura".'}
+              {isLoadingExtended ? 'Consultando caches reais no agente Windows...' : 'Conecte o agente Windows e clique em "Atualizar leitura".'}
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/80">
+            <div className="divide-y divide-slate-800/70">
               {extendedCategories.map((cat) => {
                 const key = String(read(cat, 'categoryKey') || '');
                 const name = String(read(cat, 'namePt') || read(cat, 'displayName') || key);
@@ -621,45 +669,59 @@ export const DebloatView: React.FC = () => {
                 const bytes = Number(read(cat, 'estimatedBytes') || 0);
                 const filesCount = Number(read(cat, 'candidateFilesCount') ?? read(cat, 'fileCount') ?? 0);
                 const exists = Boolean(read(cat, 'isAvailableOnSystem') ?? read(cat, 'existsOnSystem'));
+                const isExpanded = expandedIds.has(`ext-${key}`);
 
                 return (
-                  <div key={key} className="py-3.5 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 px-2 hover:bg-[#121522] rounded-lg">
-                    <div className="space-y-1 max-w-2xl">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-white text-xs">{name}</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                          {group}
-                        </span>
-                        {!exists && (
-                          <span className="text-[10px] font-mono text-slate-500">Não instalado / ausente</span>
-                        )}
+                  <div key={key} className="py-3">
+                    <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 px-2.5 py-1 hover:bg-[#131724] rounded-lg">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-medium text-slate-100 text-xs">{name}</span>
+                          {group && <span className="text-[11px] text-slate-500">· {group}</span>}
+                          {!exists && <span className="text-[11px] text-slate-500">(ausente)</span>}
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-400 leading-relaxed">{desc}</p>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        {desc && (
+                          <button
+                            type="button"
+                            onClick={() => toggleExpand(`ext-${key}`)}
+                            className="px-2 py-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-[#1a1f30] text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <span>Detalhes</span>
+                            {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          </button>
+                        )}
+                        <div className="text-right font-mono tabular-nums text-xs w-24">
+                          <div className="font-semibold text-slate-200">{formatBytes(bytes)}</div>
+                          <div className="text-[10px] text-slate-500">{filesCount} arq.</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!exists || filesCount === 0}
+                          onClick={() => void handleOpenPreview(key, name)}
+                          className="px-2.5 py-1.5 rounded-md bg-[#161a27] hover:bg-[#1e2436] border border-slate-800 text-slate-300 text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Ver</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!exists || filesCount === 0 || isCleaning}
+                          onClick={() => setConfirmExtendedTarget({ mode: 'category', categoryKey: key, categoryName: name })}
+                          className="px-3 py-1.5 rounded-md bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium disabled:opacity-40 cursor-pointer"
+                        >
+                          Limpar
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="text-right font-mono text-xs mr-2">
-                        <div className="font-bold text-slate-200">{formatBytes(bytes)}</div>
-                        <div className="text-[10px] text-slate-500">{filesCount} arquivo(s)</div>
+                    {isExpanded && desc && (
+                      <div className="mt-1.5 mx-2.5 px-3 py-2.5 rounded-lg bg-[#0b0e16] border border-slate-800/80 text-xs text-slate-400 leading-relaxed">
+                        {desc}
                       </div>
-                      <button
-                        type="button"
-                        disabled={!exists || filesCount === 0}
-                        onClick={() => void handleOpenPreview(key, name)}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#171b2a] hover:bg-[#1e2438] border border-slate-700 text-slate-200 text-xs flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Pré-visualizar</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!exists || filesCount === 0 || isCleaning}
-                        onClick={() => setConfirmExtendedTarget({ mode: 'category', categoryKey: key, categoryName: name })}
-                        className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
-                      >
-                        Limpar
-                      </button>
-                    </div>
+                    )}
                   </div>
                 );
               })}

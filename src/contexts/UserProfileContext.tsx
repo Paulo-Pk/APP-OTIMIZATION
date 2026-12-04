@@ -53,6 +53,8 @@ export interface AssistantChatMessage {
   role: 'assistant' | 'user';
   text: string;
   timestamp: string;
+  isError?: boolean;
+  retryQuestion?: string;
 }
 
 export interface CloudAppBackupItem {
@@ -266,11 +268,9 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     );
 
-    const messagesPath = `users/${uid}/assistantMessages`;
     const messagesQuery = query(
       collection(db, 'users', uid, 'assistantMessages'),
       where('userId', '==', uid),
-      orderBy('createdAt', 'asc'),
       limit(60)
     );
 
@@ -278,20 +278,26 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
       messagesQuery,
       (snapshot) => {
         if (!snapshot.empty) {
-          const loaded: AssistantChatMessage[] = snapshot.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              role: data.role === 'user' ? 'user' : 'assistant',
-              text: String(data.text || ''),
-              timestamp: String(data.timestampLabel || ''),
-            };
-          });
+          const loaded = snapshot.docs
+            .map((d) => {
+              const data = d.data();
+              const createdAtMs =
+                data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : 0;
+              return {
+                id: d.id,
+                role: (data.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+                text: String(data.text || ''),
+                timestamp: String(data.timestampLabel || ''),
+                createdAtMs,
+              };
+            })
+            .sort((a, b) => a.createdAtMs - b.createdAtMs)
+            .map(({ createdAtMs: _ts, ...msg }) => msg);
           setChatHistory(loaded);
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, messagesPath);
+        console.warn('[UserProfileContext] Assistant chat sync warning:', error);
       }
     );
 
@@ -607,11 +613,15 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const appendChatMessage = async (msg: AssistantChatMessage): Promise<void> => {
-    setChatHistory((prev) => [...prev, msg]);
+    const localMsg: AssistantChatMessage = {
+      ...msg,
+      id: msg.id || `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    };
+    setChatHistory((prev) => [...prev, localMsg]);
 
-    if (firebaseUser) {
+    // Never persist transient error bubbles to Firestore and never let sync errors interrupt live chat
+    if (firebaseUser && !msg.isError) {
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const msgPath = `users/${firebaseUser.uid}/assistantMessages/${msgId}`;
       const msgRef = doc(db, 'users', firebaseUser.uid, 'assistantMessages', msgId);
       try {
         await setDoc(msgRef, {
@@ -622,7 +632,7 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
           createdAt: serverTimestamp(),
         });
       } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, msgPath);
+        console.warn('[UserProfileContext] Non-blocking chat sync failure:', error);
       }
     }
   };

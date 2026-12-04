@@ -3,7 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 dotenv.config();
 
@@ -14,7 +14,7 @@ async function startServer() {
   const app = express();
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '512kb' }));
 
   // Allow the installed Windows desktop app (https://app.pccontrol.local or loopback) to reach cloud endpoints
   app.use((req: Request, res: Response, next) => {
@@ -724,49 +724,134 @@ async function startServer() {
     }
   });
 
-  // Real DNS Resolution benchmark endpoint (UDP Port 53)
+  // Real DNS Resolution benchmark endpoint (UDP Port 53 — multi-sample median across public & system DNS)
   app.get('/api/network/dns-benchmark', async (_req: Request, res: Response) => {
     const dns = await import('dns').then((m) => m.promises);
-    const results: {
+
+    interface DnsCandidate {
+      id: string;
       provider: string;
       dnsIp: string;
-      resolveTimeMs: number | null;
-      status: string;
-      isSuccess: boolean;
-    }[] = [];
-
-    const tests = [
-      { provider: 'Cloudflare Gaming DNS', dnsIp: '1.1.1.1', host: 'steampowered.com' },
-      { provider: 'Google Public DNS', dnsIp: '8.8.8.8', host: 'riotgames.com' },
-      { provider: 'Quad9 Security DNS', dnsIp: '9.9.9.9', host: 'epicgames.com' },
-    ];
-
-    for (const test of tests) {
-      const start = performance.now();
-      try {
-        const resolver = new dns.Resolver();
-        resolver.setServers([test.dnsIp]);
-        await resolver.resolve4(test.host);
-        const elapsed = performance.now() - start;
-        results.push({
-          provider: test.provider,
-          dnsIp: test.dnsIp,
-          resolveTimeMs: Math.max(1, Math.round(elapsed)),
-          status: 'Resolvido com Sucesso (UDP 53)',
-          isSuccess: true,
-        });
-      } catch {
-        results.push({
-          provider: test.provider,
-          dnsIp: test.dnsIp,
-          resolveTimeMs: null,
-          status: 'Não disponível / Bloqueado',
-          isSuccess: false,
-        });
-      }
+      secondaryIp: string;
+      isSystemDefault?: boolean;
+      description: string;
     }
 
-    res.json({ results });
+    const candidates: DnsCandidate[] = [
+      {
+        id: 'cloudflare',
+        provider: 'Cloudflare',
+        dnsIp: '1.1.1.1',
+        secondaryIp: '1.0.0.1',
+        description: 'Anycast global de baixa latência (foco em velocidade)',
+      },
+      {
+        id: 'google',
+        provider: 'Google Public DNS',
+        dnsIp: '8.8.8.8',
+        secondaryIp: '8.8.4.4',
+        description: 'Rede global altamente estável e redundante',
+      },
+      {
+        id: 'quad9',
+        provider: 'Quad9 Security',
+        dnsIp: '9.9.9.9',
+        secondaryIp: '149.112.112.112',
+        description: 'Roteamento Anycast com proteção contra domínios maliciosos',
+      },
+      {
+        id: 'opendns',
+        provider: 'Cisco OpenDNS',
+        dnsIp: '208.67.222.222',
+        secondaryIp: '208.67.220.220',
+        description: 'Estabilidade corporativa com boa cobertura na América Latina',
+      },
+      {
+        id: 'adguard',
+        provider: 'AdGuard DNS',
+        dnsIp: '94.140.14.14',
+        secondaryIp: '94.140.15.15',
+        description: 'Resolução limpa com bloqueio de rastreadores',
+      },
+      {
+        id: 'system',
+        provider: 'DNS Atual / Operadora',
+        dnsIp: 'DHCP',
+        secondaryIp: '',
+        isSystemDefault: true,
+        description: 'Configuração padrão atual do ambiente de rede',
+      },
+    ];
+
+    const probeHosts = ['steampowered.com', 'riotgames.com', 'epicgames.com'];
+
+    const testCandidate = async (candidate: DnsCandidate) => {
+      const times: number[] = [];
+      for (const host of probeHosts) {
+        const start = performance.now();
+        try {
+          if (candidate.isSystemDefault) {
+            await dns.resolve4(host);
+          } else {
+            const resolver = new dns.Resolver({ timeout: 2200, tries: 1 });
+            resolver.setServers([candidate.dnsIp]);
+            await resolver.resolve4(host);
+          }
+          times.push(Math.max(1, Math.round(performance.now() - start)));
+        } catch {
+          // probe failed
+        }
+      }
+
+      if (times.length === 0) {
+        return {
+          id: candidate.id,
+          provider: candidate.provider,
+          dnsIp: candidate.dnsIp,
+          secondaryIp: candidate.secondaryIp,
+          description: candidate.description,
+          resolveTimeMs: null,
+          minMs: null,
+          maxMs: null,
+          successRatePercent: 0,
+          status: 'Indisponível / Bloqueado',
+          isSuccess: false,
+          isSystemDefault: Boolean(candidate.isSystemDefault),
+        };
+      }
+
+      times.sort((a, b) => a - b);
+      const medianMs = times[Math.floor(times.length / 2)];
+      return {
+        id: candidate.id,
+        provider: candidate.provider,
+        dnsIp: candidate.dnsIp,
+        secondaryIp: candidate.secondaryIp,
+        description: candidate.description,
+        resolveTimeMs: medianMs,
+        minMs: times[0],
+        maxMs: times[times.length - 1],
+        successRatePercent: Math.round((times.length / probeHosts.length) * 100),
+        status: `Resolvido (${times.length}/${probeHosts.length} domínios de jogos)`,
+        isSuccess: true,
+        isSystemDefault: Boolean(candidate.isSystemDefault),
+      };
+    };
+
+    const results = await Promise.all(candidates.map(testCandidate));
+    results.sort((a, b) => {
+      if (a.resolveTimeMs === null && b.resolveTimeMs === null) return 0;
+      if (a.resolveTimeMs === null) return 1;
+      if (b.resolveTimeMs === null) return -1;
+      return a.resolveTimeMs - b.resolveTimeMs;
+    });
+
+    const fastestPublic = results.find((r) => r.isSuccess && !r.isSystemDefault) || null;
+    res.json({
+      results,
+      recommended: fastestPublic,
+      testedDomains: probeHosts,
+    });
   });
 
   // Real External Download Throughput Test against trusted Cloudflare Speed CDN
@@ -916,15 +1001,22 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      // Build clean alternating multi-turn contents array
+      // Build clean alternating multi-turn contents array (skip errors/empty turns)
       const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
       if (Array.isArray(chatHistory)) {
-        const recent = chatHistory.slice(-12);
+        const recent = chatHistory.slice(-14);
         for (const item of recent) {
-          const text = String(item?.text || '').trim().slice(0, 4000);
+          if (item?.isError) continue;
+          const text = String(item?.text || '').trim().slice(0, 3000);
           if (!text) continue;
+          if (
+            text.startsWith('Não foi possível obter resposta') ||
+            text.startsWith('Serviço de IA temporariamente indisponível')
+          ) {
+            continue;
+          }
           const role: 'user' | 'model' = item?.role === 'user' ? 'user' : 'model';
-          // Skip leading assistant greeting before first user message
+          // Gemini requires the conversation to begin with a user turn
           if (contents.length === 0 && role === 'model') continue;
           const prev = contents[contents.length - 1];
           if (prev && prev.role === role) {
@@ -945,13 +1037,36 @@ async function startServer() {
         }
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction,
-        },
-      });
+      const callGemini = async (payloadContents: typeof contents) => {
+        return ai!.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: payloadContents,
+          config: {
+            systemInstruction,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        });
+      };
+
+      let response;
+      try {
+        response = await callGemini(contents);
+      } catch (firstErr: any) {
+        console.warn('[PC CONTROL ULTIMATE] /api/ai/diagnose first attempt failed, retrying:', firstErr?.message || firstErr);
+        await new Promise((r) => setTimeout(r, 650));
+        // On retry, trim history to last 4 turns in case earlier history triggered an issue
+        const trimmedContents =
+          contents.length > 5
+            ? contents.slice(-5).filter((c, i) => !(i === 0 && c.role === 'model'))
+            : contents;
+        const safeRetryContents =
+          trimmedContents.length > 0 && trimmedContents[trimmedContents.length - 1].role === 'user'
+            ? trimmedContents
+            : [{ role: 'user' as const, parts: [{ text: questionText }] }];
+        response = await callGemini(safeRetryContents);
+      }
 
       const responseText = (response.text || '').trim();
       if (!responseText) {

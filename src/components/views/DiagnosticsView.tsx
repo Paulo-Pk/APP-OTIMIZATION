@@ -23,6 +23,7 @@ import {
 import { DiagnosticIssue, HardwareTelemetry, HealthStatus, TabId } from '../../types';
 import { useI18n } from '../../i18n';
 import { nativeBridge } from '../../services/nativeBridge';
+import { computeRealHealthReport } from '../../utils/healthScore';
 
 interface DiagnosticsViewProps {
   telemetry?: HardwareTelemetry;
@@ -150,38 +151,17 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
   const { t } = useI18n();
   const [activeSubTab, setActiveSubTab] = useState<DiagSubTab>('system');
 
-  const quickRepairGuides: DiagnosticIssue[] = [
-    {
-      id: 'diag-1',
-      component: t.diagnostics.issue1Component,
-      severity: 'Atenção',
-      title: t.diagnostics.issue1Title,
-      description: t.diagnostics.issue1Desc,
-      recommendation: t.diagnostics.issue1Rec,
-      autoFixAvailable: true,
-      tweakIdRef: 'power-ultimate-plan',
-    },
-    {
-      id: 'diag-3',
-      component: t.diagnostics.issue3Component,
-      severity: 'Bom',
-      title: t.diagnostics.issue3Title,
-      description: t.diagnostics.issue3Desc,
-      recommendation: t.diagnostics.issue3Rec,
-      autoFixAvailable: true,
-      tweakIdRef: 'mem-standby-clean',
-    },
-    {
-      id: 'diag-4',
-      component: t.diagnostics.issue4Component,
-      severity: 'Atenção',
-      title: t.diagnostics.issue4Title,
-      description: t.diagnostics.issue4Desc,
-      recommendation: t.diagnostics.issue4Rec,
-      autoFixAvailable: true,
-      tweakIdRef: 'start-fast-boot',
-    },
-  ];
+  const healthReport = computeRealHealthReport(telemetry);
+  const derivedRealIssues: DiagnosticIssue[] = healthReport.detectedIssues.map((issue) => ({
+    id: issue.id,
+    component: issue.component,
+    severity: issue.severity,
+    title: issue.title,
+    description: issue.evidence,
+    recommendation: issue.recommendation,
+    autoFixAvailable: Boolean(issue.tweakIdRef),
+    tweakIdRef: issue.tweakIdRef,
+  }));
 
   const [fixedIds, setFixedIds] = useState<string[]>([]);
   const [issueToConfirm, setIssueToConfirm] = useState<DiagnosticIssue | null>(null);
@@ -629,62 +609,135 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
             </div>
           )}
 
-          {/* Optional Guided Quick Tweaks */}
-          <div className="space-y-3">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Verificações e ajustes guiados (aplicação manual com confirmação)
-            </div>
-            {quickRepairGuides.map((issue) => {
-              const isFixed = fixedIds.includes(issue.id);
-              const badge = severityBadges[isFixed ? 'Excelente' : issue.severity];
-              const Icon = badge.icon;
-
-              return (
-                <div
-                  key={issue.id}
-                  className={`p-4 rounded-xl border transition-all ${
-                    isFixed
-                      ? 'bg-[#0f1422] border-emerald-500/30'
-                      : 'bg-[#0f121b] border-slate-800'
-                  } flex flex-col md:flex-row items-start md:items-center justify-between gap-4`}
+          {/* Transparent Multifactorial Health Score Breakdown */}
+          {healthReport.pillars.length > 0 && (
+            <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                <div>
+                  <div className="text-xs font-bold text-white">
+                    Composição Real da Saúde Geral ({healthReport.score > 0 ? `${healthReport.score}/100` : '--'})
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Baseada em {healthReport.measuredPillars} de {healthReport.totalPillars} pilares medidos ({healthReport.coveragePercent}% de cobertura real de sensores).
+                  </p>
+                </div>
+                <span
+                  className={`text-xs font-mono font-bold ${
+                    healthReport.gradeLabel === 'Excelente'
+                      ? 'text-emerald-400'
+                      : healthReport.gradeLabel === 'Bom'
+                      ? 'text-cyan-400'
+                      : healthReport.gradeLabel === 'Atenção'
+                      ? 'text-amber-300'
+                      : healthReport.gradeLabel === 'Crítico'
+                      ? 'text-rose-400'
+                      : 'text-slate-400'
+                  }`}
                 >
-                  <div className="space-y-1 max-w-3xl">
-                    <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border flex items-center gap-1 ${badge.color}`}>
-                        <Icon className="w-3 h-3" />
-                        <span>{isFixed ? t.diagnostics.fixApplied : 'Verificação guiada'}</span>
-                      </span>
-                      <span className="text-slate-600">·</span>
-                      <span className="text-xs font-bold text-purple-400/90 uppercase">
-                        {issue.component}
-                      </span>
-                    </div>
+                  {healthReport.gradeLabel}
+                </span>
+              </div>
 
-                    <h3 className="font-bold text-sm text-white">{issue.title}</h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">{issue.description}</p>
-                    <div className="text-xs text-purple-300 font-mono pt-1">
-                      {t.diagnostics.recommendation} {issue.recommendation}
+              <div className="divide-y divide-slate-800/70">
+                {healthReport.pillars.map((pillar) => (
+                  <div
+                    key={pillar.id}
+                    className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-white">{pillar.label}</span>
+                        <span className="font-mono text-[11px] text-slate-300">{pillar.measuredValue}</span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            pillar.status === 'Saudável'
+                              ? 'text-emerald-400'
+                              : pillar.status === 'Atenção'
+                              ? 'text-amber-300'
+                              : pillar.status === 'Crítico'
+                              ? 'text-rose-400'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          · {pillar.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">{pillar.reason}</p>
+                    </div>
+                    <div className="font-mono tabular-nums text-xs font-bold text-slate-200 shrink-0">
+                      {pillar.points}/{pillar.maxPoints} pts
                     </div>
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
 
-                  {issue.autoFixAvailable && !isFixed && (
-                    <button
-                      onClick={() => handleRequestFix(issue)}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#181c2d] hover:bg-[#20273d] border border-purple-500/40 text-purple-200 text-xs font-semibold cursor-pointer transition-colors shrink-0 flex items-center gap-1.5"
-                    >
-                      <Wrench className="w-3.5 h-3.5 text-purple-400" />
-                      <span>{t.diagnostics.applyFix}</span>
-                    </button>
-                  )}
+          {/* Real Sensor-Derived Findings (Zero Hardcoded/Fake Warnings) */}
+          <div className="space-y-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Alertas reais detectados pelos sensores ({derivedRealIssues.length})
+            </div>
+            {derivedRealIssues.length === 0 ? (
+              <div className="p-4 rounded-xl bg-[#0f1420] border border-emerald-500/30 flex items-center gap-3 text-xs text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  {healthReport.measuredPillars > 0
+                    ? 'Nenhum alerta crítico ou anormalidade detectada nos sensores medidos neste momento.'
+                    : 'Conecte o aplicativo Windows para medir sensores reais e gerar alertas precisos.'}
+                </span>
+              </div>
+            ) : (
+              derivedRealIssues.map((issue) => {
+                const isFixed = fixedIds.includes(issue.id);
+                const badge = severityBadges[isFixed ? 'Excelente' : issue.severity];
+                const Icon = badge.icon;
 
-                  {isFixed && (
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-400 shrink-0 font-mono">
-                      <Check className="w-4 h-4" /> {t.diagnostics.fixApplied}
+                return (
+                  <div
+                    key={issue.id}
+                    className={`p-4 rounded-xl border transition-all ${
+                      isFixed
+                        ? 'bg-[#0f1422] border-emerald-500/30'
+                        : 'bg-[#0f121b] border-slate-800'
+                    } flex flex-col md:flex-row items-start md:items-center justify-between gap-4`}
+                  >
+                    <div className="space-y-1 max-w-3xl">
+                      <div className="flex items-center gap-2 text-xs">
+                        <Icon className="w-3.5 h-3.5 text-amber-400" />
+                        <span className="font-semibold text-purple-300">{issue.component}</span>
+                        <span className="text-slate-600">·</span>
+                        <span className="text-slate-300 font-mono text-[11px]">
+                          {isFixed ? t.diagnostics.fixApplied : issue.severity}
+                        </span>
+                      </div>
+
+                      <h3 className="font-bold text-sm text-white">{issue.title}</h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">{issue.description}</p>
+                      <div className="text-xs text-emerald-300/90 pt-0.5">
+                        {t.diagnostics.recommendation} {issue.recommendation}
+                      </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+
+                    {issue.autoFixAvailable && !isFixed && (
+                      <button
+                        onClick={() => handleRequestFix(issue)}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#181c2d] hover:bg-[#20273d] border border-purple-500/40 text-purple-200 text-xs font-semibold cursor-pointer transition-colors shrink-0 flex items-center gap-1.5"
+                      >
+                        <Wrench className="w-3.5 h-3.5 text-purple-400" />
+                        <span>{t.diagnostics.applyFix}</span>
+                      </button>
+                    )}
+
+                    {isFixed && (
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-400 shrink-0 font-mono">
+                        <Check className="w-4 h-4" /> {t.diagnostics.fixApplied}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
         </>
       )}

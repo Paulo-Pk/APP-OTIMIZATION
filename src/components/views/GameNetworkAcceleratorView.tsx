@@ -1,476 +1,714 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { nativeBridge } from '../../services/nativeBridge';
-import { GameProfile, TabId } from '../../types';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Globe,
-  ShieldCheck,
-  Activity,
-  Server,
-  Play,
-  ChevronDown,
-  ChevronUp,
-  AlertCircle,
   RefreshCw,
+  CheckCircle2,
   Gamepad2,
-  ArrowRight,
+  AlertTriangle,
+  Wifi,
+  Cable,
+  Zap,
+  RotateCcw,
+  ShieldCheck,
+  Server,
 } from 'lucide-react';
+import { GameProfile, TabId } from '../../types';
+import { nativeBridge } from '../../services/nativeBridge';
 
 interface GameNetworkAcceleratorViewProps {
   games?: GameProfile[];
-  isScanningGames?: boolean;
   onRefreshGames?: () => void;
+  isScanningGames?: boolean;
   onNavigate?: (tab: TabId) => void;
 }
 
-interface TargetMeasurement {
+interface RealServerTarget {
   id: string;
   server: string;
   location: string;
   host: string;
-  protocol?: string;
+  protocol: string;
   pingMs: number | null;
   jitterMs: number | null;
   tcpFailurePercent: number;
-  tcpHandshakeState?: string;
+  tcpHandshakeState: string;
   samples: number[];
   isSuccess: boolean;
 }
 
-interface MeasurementResponse {
-  measurementMethod?: string;
-  tcpReachabilityPercent?: number;
-  structuredDiagnostic?: {
-    whatWasTested?: string;
-    whatFailed?: string;
-    evidenceFound?: string;
-    probableCause?: string;
-    recommendedSolution?: string;
-    verificationSteps?: string;
-  };
-  results?: TargetMeasurement[];
-}
-
-interface ResolvedGameTarget {
+interface DnsResultItem {
   id: string;
-  queryToken: string;
-  label: string;
-  publisher: string;
-  endpoint: string;
-  isInstalled: boolean;
+  provider: string;
+  dnsIp: string;
+  secondaryIp: string;
+  description: string;
+  resolveTimeMs: number | null;
+  minMs: number | null;
+  maxMs: number | null;
+  successRatePercent: number;
+  status: string;
+  isSuccess: boolean;
+  isSystemDefault: boolean;
 }
 
-const REFERENCE_FALLBACK_TARGETS: ResolvedGameTarget[] = [
-  { id: 'ref-steam', queryToken: 'steam|Steam (Referência)', label: 'Steam (Referência)', publisher: 'Valve / Steam', endpoint: 'steampowered.com:443', isInstalled: false },
-  { id: 'ref-riot', queryToken: 'riot|Riot Games (Referência)', label: 'Riot Games (Referência)', publisher: 'Riot Games', endpoint: 'riotgames.com:443', isInstalled: false },
-  { id: 'ref-epic', queryToken: 'epic|Epic Games (Referência)', label: 'Epic Games (Referência)', publisher: 'Epic Games', endpoint: 'epicgames.com:443', isInstalled: false },
-  { id: 'ref-battlenet', queryToken: 'battlenet|Battle.net (Referência)', label: 'Battle.net (Referência)', publisher: 'Blizzard', endpoint: 'battle.net:443', isInstalled: false },
-  { id: 'ref-ea', queryToken: 'ea|EA (Referência)', label: 'EA (Referência)', publisher: 'Electronic Arts', endpoint: 'ea.com:443', isInstalled: false },
-  { id: 'ref-ubisoft', queryToken: 'ubisoft|Ubisoft Connect (Referência)', label: 'Ubisoft Connect (Referência)', publisher: 'Ubisoft', endpoint: 'ubisoft.com:443', isInstalled: false },
+interface AdapterItem {
+  id: string;
+  name: string;
+  description: string;
+  adapterType: string;
+  speedMbps: number;
+  currentDnsServers: string[];
+  gatewayIp: string;
+  gatewayPingMs: number | null;
+  isPrimary: boolean;
+}
+
+interface TcpStatusItem {
+  isApplied: boolean;
+  networkThrottlingDisabled: boolean;
+  tcpNoDelayActive: boolean;
+  activeInterfaceName: string;
+}
+
+const KNOWN_GAME_CATALOG: { id: string; name: string; keywords: string[] }[] = [
+  { id: 'cs2', name: 'Counter-Strike 2', keywords: ['counter-strike', 'cs2', 'cs:go', 'csgo'] },
+  { id: 'valorant', name: 'VALORANT', keywords: ['valorant'] },
+  { id: 'fortnite', name: 'Fortnite', keywords: ['fortnite'] },
+  { id: 'apex', name: 'Apex Legends', keywords: ['apex legends', 'apex'] },
+  { id: 'lol', name: 'League of Legends', keywords: ['league of legends', 'lol'] },
+  { id: 'r6', name: 'Rainbow Six Siege', keywords: ['rainbow six', 'r6'] },
+  { id: 'rocketleague', name: 'Rocket League', keywords: ['rocket league'] },
 ];
 
-function resolveGameTarget(game: GameProfile): ResolvedGameTarget {
-  const titleLower = game.title.toLowerCase();
-  const platformLower = game.platform.toLowerCase();
+function resolveReferenceKeyForGame(game: GameProfile): string {
+  const titleLower = (game.title || '').toLowerCase();
+  const known = KNOWN_GAME_CATALOG.find((k) => k.keywords.some((kw) => titleLower.includes(kw)));
+  if (known) return known.id;
 
-  let targetKey = 'cloudflare';
-  let endpoint = '1.1.1.1:443';
-
-  if (/counter-?strike|cs\s*2|csgo/i.test(titleLower)) {
-    targetKey = 'cs2';
-    endpoint = 'steampowered.com:443';
-  } else if (/valorant/i.test(titleLower)) {
-    targetKey = 'valorant';
-    endpoint = 'riotgames.com:443';
-  } else if (/league of legends|\blol\b/i.test(titleLower)) {
-    targetKey = 'lol';
-    endpoint = 'leagueoflegends.com:443';
-  } else if (/fortnite/i.test(titleLower)) {
-    targetKey = 'fortnite';
-    endpoint = 'epicgames.com:443';
-  } else if (/apex legends/i.test(titleLower)) {
-    targetKey = 'apex';
-    endpoint = 'ea.com:443';
-  } else if (/rainbow six/i.test(titleLower)) {
-    targetKey = 'r6';
-    endpoint = 'ubisoft.com:443';
-  } else if (/rocket league/i.test(titleLower)) {
-    targetKey = 'rocketleague';
-    endpoint = 'rocketleague.com:443';
-  } else if (platformLower.includes('steam')) {
-    targetKey = 'steam';
-    endpoint = 'steampowered.com:443';
-  } else if (platformLower.includes('riot')) {
-    targetKey = 'riot';
-    endpoint = 'riotgames.com:443';
-  } else if (platformLower.includes('epic')) {
-    targetKey = 'epic';
-    endpoint = 'epicgames.com:443';
-  } else if (platformLower.includes('battle') || /call of duty|overwatch|diablo|warcraft|hearthstone/i.test(titleLower)) {
-    targetKey = 'battlenet';
-    endpoint = 'battle.net:443';
-  } else if (platformLower.includes('rockstar') || /grand theft auto|gta|red dead/i.test(titleLower)) {
-    targetKey = 'rockstar';
-    endpoint = 'rockstargames.com:443';
-  } else if (platformLower.includes('ea') || /fifa|fc 2[456]|battlefield/i.test(titleLower)) {
-    targetKey = 'ea';
-    endpoint = 'ea.com:443';
-  } else if (platformLower.includes('ubisoft') || /assassin|far cry/i.test(titleLower)) {
-    targetKey = 'ubisoft';
-    endpoint = 'ubisoft.com:443';
-  } else if (platformLower.includes('xbox') || platformLower.includes('microsoft') || /minecraft|forza|halo/i.test(titleLower)) {
-    targetKey = 'xbox';
-    endpoint = 'xbox.com:443';
-  } else if (platformLower.includes('gog')) {
-    targetKey = 'gog';
-    endpoint = 'gog.com:443';
-  }
-
-  const safeLabel = game.title.replace(/[|,]/g, ' ').trim().slice(0, 60);
-  return {
-    id: game.id,
-    queryToken: `${targetKey}|${safeLabel}`,
-    label: game.title,
-    publisher: game.platform,
-    endpoint,
-    isInstalled: true,
-  };
+  const platformLower = (game.platform || '').toLowerCase();
+  if (platformLower.includes('steam')) return 'steam';
+  if (platformLower.includes('riot')) return 'riot';
+  if (platformLower.includes('epic')) return 'epic';
+  if (platformLower.includes('ea') || platformLower.includes('origin')) return 'ea';
+  if (platformLower.includes('ubisoft')) return 'ubisoft';
+  if (platformLower.includes('battle')) return 'battlenet';
+  if (platformLower.includes('xbox') || platformLower.includes('microsoft')) return 'xbox';
+  if (platformLower.includes('rockstar')) return 'rockstar';
+  if (platformLower.includes('gog')) return 'gog';
+  return 'cloudflare';
 }
 
 export const GameNetworkAcceleratorView: React.FC<GameNetworkAcceleratorViewProps> = ({
   games = [],
-  isScanningGames = false,
   onRefreshGames,
-  onNavigate,
+  isScanningGames = false,
 }) => {
-  const [isProbing, setIsProbing] = useState(false);
-  const [showReferenceFallback, setShowReferenceFallback] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [showTechnicalDetails, setShowTechnicalDetails] = useState(true);
-  const [results, setResults] = useState<TargetMeasurement[]>([]);
-  const [summary, setSummary] = useState('Nenhuma medição executada nesta sessão.');
-  const [diagnostic, setDiagnostic] = useState<MeasurementResponse['structuredDiagnostic']>();
-  const [measurementMethod, setMeasurementMethod] = useState<string | null>(null);
-  const [measuredAt, setMeasuredAt] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [agentConnected, setAgentConnected] = useState<boolean>(nativeBridge.getStatus().isConnected);
 
-  const installedTargets = useMemo(() => games.map(resolveGameTarget), [games]);
-  const activeCatalog = installedTargets.length > 0 ? installedTargets : (showReferenceFallback ? REFERENCE_FALLBACK_TARGETS : []);
+  // DNS & Route Optimizer State
+  const [isBenchmarkingDns, setIsBenchmarkingDns] = useState<boolean>(false);
+  const [adapters, setAdapters] = useState<AdapterItem[]>([]);
+  const [selectedAdapterName, setSelectedAdapterName] = useState<string>('');
+  const [dnsResults, setDnsResults] = useState<DnsResultItem[]>([]);
+  const [recommendedDns, setRecommendedDns] = useState<{
+    id: string;
+    provider: string;
+    dnsIp: string;
+    secondaryIp: string;
+    resolveTimeMs: number | null;
+  } | null>(null);
+  const [tcpStatus, setTcpStatus] = useState<TcpStatusItem | null>(null);
+  const [dnsSource, setDnsSource] = useState<'windows_agent' | 'cloud_preview' | null>(null);
+  const [beforeDnsMs, setBeforeDnsMs] = useState<number | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isApplyingDns, setIsApplyingDns] = useState<boolean>(false);
+  const [isApplyingTcp, setIsApplyingTcp] = useState<boolean>(false);
+
+  // Game Targets State
+  const installedDetectedGames = useMemo(() => {
+    const unique = new Map<string, { id: string; title: string; platform: string; queryEntry: string }>();
+    for (const g of games) {
+      if (g.isComplement) continue;
+      const title = (g.title || '').trim();
+      if (!title) continue;
+      const refKey = resolveReferenceKeyForGame(g);
+      const dedupeKey = `${refKey}|${title.toLowerCase()}`;
+      if (!unique.has(dedupeKey)) {
+        const safeTitle = title.replace(/[,|]/g, ' ').slice(0, 60);
+        unique.set(dedupeKey, {
+          id: g.id,
+          title,
+          platform: g.platform || 'PC',
+          queryEntry: `${refKey}|${safeTitle}`,
+        });
+      }
+    }
+    return Array.from(unique.values());
+  }, [games]);
+
+  const [selectedGames, setSelectedGames] = useState<string[]>([]);
+  const [targets, setTargets] = useState<RealServerTarget[]>([]);
+  const [isMeasuringGames, setIsMeasuringGames] = useState<boolean>(false);
+  const [lastMeasuredAt, setLastMeasuredAt] = useState<string | null>(null);
+  const [measurementError, setMeasurementError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (installedTargets.length > 0) {
-      setSelectedIds((prev) => {
-        const validPrev = prev.filter((id) => installedTargets.some((t) => t.id === id));
-        if (validPrev.length > 0) return validPrev;
-        return installedTargets.slice(0, 6).map((t) => t.id);
-      });
-    } else if (showReferenceFallback) {
-      setSelectedIds((prev) => {
-        const validPrev = prev.filter((id) => REFERENCE_FALLBACK_TARGETS.some((t) => t.id === id));
-        if (validPrev.length > 0) return validPrev;
-        return REFERENCE_FALLBACK_TARGETS.slice(0, 3).map((t) => t.id);
-      });
-    } else {
-      setSelectedIds([]);
+    const unsub = nativeBridge.subscribe((s) => setAgentConnected(s.isConnected));
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (installedDetectedGames.length === 0) {
+      setSelectedGames([]);
+      return;
     }
-  }, [installedTargets, showReferenceFallback]);
+    setSelectedGames((prev) => {
+      const validSet = new Set(installedDetectedGames.map((g) => g.queryEntry));
+      const kept = prev.filter((item) => validSet.has(item));
+      if (kept.length > 0) return kept;
+      return installedDetectedGames.slice(0, 4).map((g) => g.queryEntry);
+    });
+  }, [installedDetectedGames]);
 
-  const selectedTargets = useMemo(
-    () => activeCatalog.filter((item) => selectedIds.includes(item.id)),
-    [activeCatalog, selectedIds]
-  );
-
-  const handleEvaluateRoute = async () => {
-    setIsProbing(true);
-    setError(null);
+  const runDnsBenchmark = useCallback(async () => {
+    setIsBenchmarkingDns(true);
     try {
-      if (selectedTargets.length === 0) {
-        throw new Error('Selecione ao menos um jogo para medir os endpoints de referência.');
-      }
-
-      const tokens = selectedTargets.map((item) => item.queryToken);
-      let data: MeasurementResponse | null = null;
-
-      if (nativeBridge.getStatus().isConnected) {
-        data = (await nativeBridge.measureGameReferenceTargets(tokens)) as MeasurementResponse | null;
-      } else {
-        const res = await fetch(`/api/network/measure-targets?games=${encodeURIComponent(tokens.join(','))}`);
-        if (res.ok) {
-          data = (await res.json()) as MeasurementResponse;
+      const report = await nativeBridge.benchmarkDnsAndAdapters();
+      if (report) {
+        setDnsSource(report.source);
+        setAdapters(report.adapters);
+        setDnsResults(report.results);
+        setRecommendedDns(report.recommended);
+        setTcpStatus(report.tcpStatus);
+        if (report.adapters.length > 0) {
+          setSelectedAdapterName((prev) =>
+            prev && report.adapters.some((a) => a.name === prev)
+              ? prev
+              : report.adapters.find((a) => a.isPrimary)?.name || report.adapters[0].name
+          );
+        }
+        const sysEntry = report.results.find((r) => r.isSystemDefault);
+        if (beforeDnsMs === null && sysEntry?.resolveTimeMs != null) {
+          setBeforeDnsMs(sysEntry.resolveTimeMs);
         }
       }
-
-      if (!data) {
-        throw new Error('Não foi possível executar a medição de rede. Verifique a conexão com o agente Windows ou com a internet.');
-      }
-      if (!Array.isArray(data.results)) {
-        throw new Error('A resposta não contém resultados de medição válidos.');
-      }
-
-      const measured = data.results;
-      const successful = measured.filter((item) => item.isSuccess && item.pingMs !== null);
-      setResults(measured);
-      setDiagnostic(data.structuredDiagnostic);
-      setMeasurementMethod(data.measurementMethod ?? 'TCP Handshake');
-      setMeasuredAt(new Date().toLocaleString());
-
-      if (successful.length > 0) {
-        const average = successful.reduce((sum, item) => sum + (item.pingMs ?? 0), 0) / successful.length;
-        setSummary(
-          `${successful.length}/${measured.length} jogos responderam ao handshake TCP. Média das conexões: ${average.toFixed(1)} ms.`
-        );
-      } else {
-        setSummary('Nenhum endpoint respondeu ao handshake TCP. Verifique firewall ou conectividade da internet.');
-      }
-    } catch (err) {
-      setResults([]);
-      setDiagnostic(undefined);
-      setSummary('Medição indisponível; nenhum resultado foi presumido.');
-      setError(err instanceof Error ? err.message : 'Falha desconhecida ao executar a medição.');
     } finally {
-      setIsProbing(false);
+      setIsBenchmarkingDns(false);
+    }
+  }, [beforeDnsMs]);
+
+  useEffect(() => {
+    void runDnsBenchmark();
+  }, []);
+
+  const handleApplyDns = async (primaryDns: string, secondaryDns: string, providerLabel: string) => {
+    setIsApplyingDns(true);
+    setActionFeedback(null);
+    const currentSys = dnsResults.find((r) => r.isSystemDefault)?.resolveTimeMs ?? null;
+    if (currentSys !== null) setBeforeDnsMs(currentSys);
+
+    const res = await nativeBridge.applyWindowsDns({
+      interfaceName: selectedAdapterName || undefined,
+      primaryDns,
+      secondaryDns,
+      mode: 'static',
+    });
+    setActionFeedback({
+      ok: res.success,
+      text: res.success ? `${providerLabel}: ${res.message}` : res.message,
+    });
+    setIsApplyingDns(false);
+    if (res.success) {
+      await runDnsBenchmark();
     }
   };
 
+  const handleRestoreDhcp = async () => {
+    setIsApplyingDns(true);
+    setActionFeedback(null);
+    const res = await nativeBridge.applyWindowsDns({
+      interfaceName: selectedAdapterName || undefined,
+      mode: 'dhcp',
+    });
+    setActionFeedback({ ok: res.success, text: res.message });
+    setIsApplyingDns(false);
+    if (res.success) {
+      await runDnsBenchmark();
+    }
+  };
+
+  const handleToggleGamingTcp = async (enable: boolean) => {
+    setIsApplyingTcp(true);
+    setActionFeedback(null);
+    const res = await nativeBridge.applyGamingTcpOptimization(enable);
+    setActionFeedback({ ok: res.success, text: res.message });
+    setIsApplyingTcp(false);
+    if (res.success) {
+      await runDnsBenchmark();
+    }
+  };
+
+  const toggleGame = (queryEntry: string) => {
+    setSelectedGames((prev) =>
+      prev.includes(queryEntry) ? prev.filter((item) => item !== queryEntry) : [...prev, queryEntry]
+    );
+  };
+
+  const measureRealServers = useCallback(async () => {
+    if (selectedGames.length === 0) {
+      setTargets([]);
+      return;
+    }
+
+    setIsMeasuringGames(true);
+    setMeasurementError(null);
+    try {
+      const agentData = await nativeBridge.measureGameReferenceTargets(selectedGames);
+      if (agentData && Array.isArray(agentData.results)) {
+        setTargets(agentData.results);
+        setLastMeasuredAt(new Date().toLocaleTimeString());
+        return;
+      }
+
+      const query = encodeURIComponent(selectedGames.join(','));
+      const res = await fetch(`/api/network/measure-targets?games=${query}`);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.results) {
+        setTargets(data.results);
+        setLastMeasuredAt(new Date().toLocaleTimeString());
+      } else {
+        setMeasurementError(data?.error || 'Não foi possível concluir o teste TCP.');
+      }
+    } catch {
+      setMeasurementError('Erro de comunicação ao testar os servidores de jogos.');
+    } finally {
+      setIsMeasuringGames(false);
+    }
+  }, [selectedGames]);
+
+  useEffect(() => {
+    if (selectedGames.length > 0) {
+      void measureRealServers();
+    } else {
+      setTargets([]);
+    }
+  }, [measureRealServers, selectedGames.length]);
+
+  const currentSystemDns = dnsResults.find((r) => r.isSystemDefault);
+  const primaryAdapter =
+    adapters.find((a) => a.name === selectedAdapterName) || adapters.find((a) => a.isPrimary) || adapters[0];
+
+  const estimatedGainMs =
+    currentSystemDns?.resolveTimeMs != null &&
+    recommendedDns?.resolveTimeMs != null &&
+    currentSystemDns.dnsIp !== recommendedDns.dnsIp
+      ? Number((currentSystemDns.resolveTimeMs - recommendedDns.resolveTimeMs).toFixed(1))
+      : null;
+
   return (
-    <div className="space-y-5 animate-fade-in">
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 p-5 rounded-xl bg-gradient-to-r from-[#121522] via-[#161a29] to-[#0f111a] border border-purple-900/30">
+    <div className="space-y-6 animate-fade-in">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
         <div>
-          <div className="flex items-center gap-2 text-xs uppercase tracking-wider text-purple-400 font-bold">
-            <Globe className="w-4 h-4" /> Diagnóstico de rede para seus jogos instalados
-          </div>
-          <h1 className="text-xl font-black text-white mt-0.5">REDE PARA JOGOS</h1>
-          <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-            Identifica os jogos instalados no seu PC e executa medições TCP reais nos serviços dos respectivos publishers/launchers. Não altera rotas nem injeta nada no jogo.
+          <h1 className="text-xl font-bold text-white flex items-center gap-2">
+            <Globe className="w-5 h-5 text-cyan-400" />
+            Rede para Jogos & Otimizador de DNS/TCP
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Escaneia servidores DNS reais, analisa seu adaptador de rede e aplica ajustes reversíveis no Windows para menor latência e jitter.
           </p>
         </div>
 
         <button
-          onClick={handleEvaluateRoute}
-          disabled={isProbing || selectedTargets.length === 0}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-600/30 transition-all cursor-pointer border border-purple-400/40 disabled:opacity-50"
+          onClick={() => void runDnsBenchmark()}
+          disabled={isBenchmarkingDns}
+          className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0"
         >
-          <Play className="w-4 h-4 fill-current" />
-          <span>{isProbing ? 'Medindo endpoints...' : 'Testar conexão dos jogos selecionados'}</span>
+          <RefreshCw className={`w-3.5 h-3.5 ${isBenchmarkingDns ? 'animate-spin' : ''}`} />
+          <span>{isBenchmarkingDns ? 'Testando DNS e Rotas...' : 'Reescanear DNS e Rede'}</span>
         </button>
       </div>
 
-      {/* Installed Games Picker */}
-      <div className="p-5 rounded-xl bg-[#0f121b] border border-slate-800 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Gamepad2 className="w-4 h-4 text-purple-400" />
-              <span>
-                {installedTargets.length > 0
-                  ? `Seus Jogos Detectados na Máquina (${installedTargets.length})`
-                  : 'Jogos Instalados na Máquina'}
-              </span>
+      {/* Action feedback banner */}
+      {actionFeedback && (
+        <div
+          className={`p-3.5 rounded-lg border text-xs flex items-start gap-2.5 ${
+            actionFeedback.ok
+              ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+              : 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+          }`}
+        >
+          {actionFeedback.ok ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          )}
+          <span>{actionFeedback.text}</span>
+        </div>
+      )}
+
+      {/* Active Network Adapter & Reversible TCP Gaming Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Active Adapter Card */}
+        <div className="p-4 rounded-xl bg-[#0e111a] border border-slate-800/90 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              {primaryAdapter?.adapterType === 'Wi-Fi' ? (
+                <Wifi className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Cable className="w-4 h-4 text-emerald-400" />
+              )}
+              Adaptador de Rede Ativo
             </h2>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              {installedTargets.length > 0
-                ? 'Selecione abaixo os jogos instalados que deseja testar contra o serviço de rede do publisher.'
-                : 'A lista é sincronizada automaticamente com a Central de Jogos (Steam, Epic, Riot, Battle.net, Rockstar, Xbox, GOG, Ubisoft, EA e manuais).'}
+            {adapters.length > 1 && (
+              <select
+                value={selectedAdapterName}
+                onChange={(e) => setSelectedAdapterName(e.target.value)}
+                className="bg-[#090b12] border border-slate-700 rounded-md px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                {adapters.map((a) => (
+                  <option key={a.id} value={a.name}>
+                    {a.name} ({a.adapterType})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {primaryAdapter ? (
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between text-slate-300">
+                <span className="font-medium text-white">{primaryAdapter.name}</span>
+                <span className="font-mono text-slate-400 tabular-nums">
+                  {primaryAdapter.adapterType} · {primaryAdapter.speedMbps > 0 ? `${primaryAdapter.speedMbps} Mbps` : 'Link ativo'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                <div>
+                  <span className="text-slate-500 block">DNS Atual</span>
+                  <span className="font-mono text-slate-200">
+                    {primaryAdapter.currentDnsServers.length > 0
+                      ? primaryAdapter.currentDnsServers.join(', ')
+                      : 'Automático (DHCP)'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Roteador (Gateway)</span>
+                  <span className="font-mono text-slate-200 tabular-nums">
+                    {primaryAdapter.gatewayIp}
+                    {primaryAdapter.gatewayPingMs != null ? ` (${primaryAdapter.gatewayPingMs} ms)` : ''}
+                  </span>
+                </div>
+              </div>
+              {primaryAdapter.adapterType === 'Wi-Fi' && (
+                <p className="text-[11px] text-amber-300/90 pt-1">
+                  Conexão via Wi-Fi detectada. Se houver cabo Ethernet disponível, usá-lo reduz oscilações de jitter em jogos competitivos.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">
+              {agentConnected
+                ? 'Clique em "Reescanear DNS e Rede" para inspecionar os adaptadores locais.'
+                : 'No modo prévia web o benchmark testa servidores DNS públicos. No aplicativo Windows (.EXE) você vê e configura diretamente sua placa de rede.'}
+            </p>
+          )}
+        </div>
+
+        {/* Reversible Gaming TCP Card */}
+        <div className="p-4 rounded-xl bg-[#0e111a] border border-slate-800/90 flex flex-col justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Zap className="w-4 h-4 text-cyan-400" />
+                Ajustes TCP/IP Reversíveis para Jogos
+              </h2>
+              <span
+                className={`text-[11px] font-mono font-semibold ${
+                  tcpStatus?.isApplied ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                {tcpStatus?.isApplied ? 'Ativo' : 'Padrão Windows'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Remove o atraso artificial de pacotes do Windows (<span className="font-mono text-slate-300">TCPNoDelay</span>, <span className="font-mono text-slate-300">TcpAckFrequency</span> e <span className="font-mono text-slate-300">NetworkThrottlingIndex</span>) e limpa o cache DNS local.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+            <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+              100% reversível em 1 clique
+            </span>
+            <div className="flex items-center gap-2">
+              {tcpStatus?.isApplied ? (
+                <button
+                  onClick={() => void handleToggleGamingTcp(false)}
+                  disabled={isApplyingTcp || !agentConnected}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isApplyingTcp ? 'Restaurando...' : 'Restaurar Padrão'}</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => void handleToggleGamingTcp(true)}
+                  disabled={isApplyingTcp || !agentConnected}
+                  className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>{isApplyingTcp ? 'Aplicando...' : 'Ativar Perfil TCP Jogos'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* DNS Multi-Server Benchmark Table */}
+      <div className="rounded-xl bg-[#0e111a] border border-slate-800/90 overflow-hidden">
+        <div className="p-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Server className="w-4 h-4 text-cyan-400" />
+              Comparativo Real de Servidores DNS (Porta UDP 53)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {recommendedDns && recommendedDns.resolveTimeMs != null
+                ? `Mais rápido agora: ${recommendedDns.provider} (${recommendedDns.dnsIp}) com mediana de ${recommendedDns.resolveTimeMs} ms.${
+                    estimatedGainMs !== null && estimatedGainMs > 1
+                      ? ` Até ${estimatedGainMs} ms mais rápido na resolução que o DNS atual.`
+                      : ''
+                  }`
+                : 'Medição real de tempo de resolução contra domínios Steam, Riot e Epic.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onRefreshGames && (
+            {recommendedDns && (
               <button
-                type="button"
-                onClick={onRefreshGames}
-                disabled={isScanningGames}
-                className="px-3 py-1.5 rounded-lg bg-[#171b2a] hover:bg-[#20263b] border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                onClick={() =>
+                  void handleApplyDns(
+                    recommendedDns.dnsIp,
+                    recommendedDns.secondaryIp,
+                    recommendedDns.provider
+                  )
+                }
+                disabled={isApplyingDns || !agentConnected}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer transition-colors"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-purple-400 ${isScanningGames ? 'animate-spin' : ''}`} />
-                <span>{isScanningGames ? 'Escaneando...' : 'Reescanear Jogos'}</span>
+                {isApplyingDns
+                  ? 'Aplicando...'
+                  : `Aplicar Melhor DNS (${recommendedDns.dnsIp})`}
               </button>
             )}
-            {onNavigate && (
-              <button
-                type="button"
-                onClick={() => onNavigate('game-center')}
-                className="px-3 py-1.5 rounded-lg bg-[#141829] hover:bg-[#1b2238] border border-purple-500/30 text-purple-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>Central de Jogos</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {installedTargets.length === 0 && (
-          <div className="p-4 rounded-lg bg-[#0a0c13] border border-slate-800 space-y-3 text-xs">
-            <p className="text-slate-300">
-              Nenhum jogo instalado foi detectado ainda nesta sessão. No aplicativo Windows, clique em <strong className="text-white">Reescanear Jogos</strong> ou adicione seus jogos na <strong className="text-purple-300">Central de Jogos</strong>.
-            </p>
             <button
-              type="button"
-              onClick={() => setShowReferenceFallback((prev) => !prev)}
-              className="text-[11px] font-semibold text-purple-300 hover:text-purple-200 underline cursor-pointer"
+              onClick={() => void handleRestoreDhcp()}
+              disabled={isApplyingDns || !agentConnected}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              {showReferenceFallback
-                ? 'Ocultar endpoints gerais de referência das plataformas'
-                : 'Testar endpoints públicos gerais de plataformas (Steam, Riot, Epic, Battle.net, EA, Ubisoft)'}
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restaurar DHCP</span>
             </button>
           </div>
-        )}
+        </div>
 
-        {activeCatalog.length > 0 && (
-          <>
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
-              <span>{selectedIds.length} de {activeCatalog.length} selecionado(s)</span>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds(activeCatalog.slice(0, 12).map((g) => g.id))}
-                  className="text-purple-300 hover:text-white cursor-pointer"
-                >
-                  Selecionar até 12
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds([])}
-                  className="text-slate-400 hover:text-white cursor-pointer"
-                >
-                  Limpar seleção
-                </button>
-              </div>
+        <div className="divide-y divide-slate-800/70">
+          {dnsResults.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-400">
+              {isBenchmarkingDns ? 'Executando testes UDP 53 em 6 servidores DNS...' : 'Nenhum resultado DNS ainda.'}
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
-              {activeCatalog.map((game) => (
-                <label
-                  key={game.id}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
-                    selectedIds.includes(game.id)
-                      ? 'border-purple-500/50 bg-purple-500/10 text-white'
-                      : 'border-slate-800 bg-[#0a0c13] text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.includes(game.id)}
-                    onChange={(e) =>
-                      setSelectedIds((previous) =>
-                        e.target.checked
-                          ? [...previous, game.id]
-                          : previous.filter((id) => id !== game.id)
-                      )
-                    }
-                  />
-                  <span className="text-xs font-semibold text-slate-100 truncate">{game.label}</span>
-                  <span className="ml-auto text-[10px] text-purple-300 shrink-0">{game.publisher}</span>
-                </label>
-              ))}
-            </div>
-
-            {selectedTargets.length > 0 && (
-              <div className="rounded-lg border border-slate-800 bg-[#090c14] p-3 space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-slate-300">
-                  Destinos de referência por jogo selecionado
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {selectedTargets.map((game) => (
-                    <div key={game.id} className="flex items-center justify-between gap-3 text-[11px]">
-                      <span className="text-slate-200 truncate">{game.label}</span>
-                      <span className="font-mono text-cyan-300 shrink-0">{game.endpoint}</span>
-                    </div>
-                  ))}
-                </div>
-                <p className="text-[10px] text-slate-400">
-                  Cada jogo instalado é mapeado ao serviço público oficial do seu launcher/publisher para medir latência TCP e jitter reais sem alterar rotas ou arquivos do jogo.
-                </p>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="p-4 rounded-xl bg-[#0e121e] border border-amber-500/30 text-xs text-amber-200 leading-relaxed flex items-start gap-3">
-        <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-        <div>
-          <strong className="text-amber-400">Transparência da medição:</strong> no app instalado no Windows, os handshakes TCP saem diretamente da sua placa de rede. Na prévia web em nuvem, a medição é executada pelo servidor de hospedagem.
-        </div>
-      </div>
-
-      {error && (
-        <div className="p-4 rounded-xl bg-[#261316] border border-rose-500/60 text-xs text-rose-300 flex items-center gap-2.5">
-          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-2">
-          <div className="flex items-center gap-2 text-xs text-slate-400 font-bold uppercase">
-            <Activity className="w-4 h-4 text-purple-400" /> Resultado da medição
-          </div>
-          <p className="text-sm text-emerald-300 font-semibold leading-relaxed">{summary}</p>
-          {measuredAt && <p className="text-[10px] text-slate-500">Executado em: {measuredAt}</p>}
-          {measurementMethod && <p className="text-[10px] text-slate-500">Método: {measurementMethod}</p>}
-        </div>
-
-        <div className="p-4 rounded-xl bg-[#0f121b] border border-slate-800 space-y-2">
-          <div className="flex items-center gap-2 text-xs text-slate-400 font-bold uppercase">
-            <Server className="w-4 h-4 text-purple-400" /> Segurança Anti-Cheat
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            Este módulo realiza apenas testes de conectividade TCP fora do processo do jogo. Nenhuma DLL é injetada, nenhum arquivo de jogo é modificado e nenhuma rota de VPN/WireGuard é forçada automaticamente.
-          </p>
-        </div>
-      </div>
-
-      <div className="rounded-xl bg-[#0f121b] border border-slate-800 overflow-hidden">
-        <button
-          onClick={() => setShowTechnicalDetails((previous) => !previous)}
-          className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-bold text-purple-300 hover:bg-[#131724] transition-colors cursor-pointer"
-        >
-          <span>Ver endpoints, amostras e diagnóstico técnico ({results.length})</span>
-          {showTechnicalDetails ? (
-            <ChevronUp className="w-4 h-4 text-purple-400" />
           ) : (
-            <ChevronDown className="w-4 h-4 text-purple-400" />
-          )}
-        </button>
+            dnsResults.map((entry) => {
+              const isBest = recommendedDns?.id === entry.id;
+              const isCurrentlyActive =
+                !entry.isSystemDefault &&
+                primaryAdapter?.currentDnsServers.includes(entry.dnsIp);
 
-        {showTechnicalDetails && (
-          <div className="p-5 border-t border-slate-800 space-y-4">
-            {results.length === 0 ? (
-              <p className="text-xs text-slate-500">Ainda não há resultados reais nesta sessão. Selecione seus jogos e clique em testar.</p>
-            ) : (
-              <div className="space-y-3">
-                {results.map((item) => (
-                  <div key={item.id} className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong className="text-xs text-white">{item.server}</strong>
-                      <span className={`text-[10px] font-semibold ${item.isSuccess ? 'text-emerald-400' : 'text-amber-300'}`}>
-                        {item.tcpHandshakeState ?? (item.isSuccess ? 'Conectado' : 'Sem conexão')}
+              return (
+                <div
+                  key={entry.id}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-900/40 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-white">{entry.provider}</span>
+                      {isBest && (
+                        <span className="text-[11px] font-semibold text-emerald-400">
+                          · Mais rápido
+                        </span>
+                      )}
+                      {isCurrentlyActive && (
+                        <span className="text-[11px] font-semibold text-cyan-400">
+                          · Em uso
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      <span className="font-mono text-slate-300">
+                        {entry.dnsIp}
+                        {entry.secondaryIp ? ` / ${entry.secondaryIp}` : ''}
                       </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400">{item.host} · {item.location} · {item.protocol ?? 'TCP'}</div>
-                    <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] font-mono">
-                      <span className="text-cyan-300">Handshake: {item.pingMs === null ? 'N/M' : `${item.pingMs} ms`}</span>
-                      <span className="text-purple-300">Jitter TCP: {item.jitterMs === null ? 'N/M' : `${item.jitterMs} ms`}</span>
-                      <span className="text-slate-400">Falhas TCP: {item.tcpFailurePercent}%</span>
-                    </div>
-                    <div className="text-[10px] text-slate-500">
-                      Amostras TCP: {item.samples.length ? `${item.samples.join(' · ')} ms` : 'Nenhum handshake concluído'}
+                      <span className="mx-1.5 text-slate-600">·</span>
+                      <span>{entry.description}</span>
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
 
-            {diagnostic && (
-              <div className="p-3 rounded-lg bg-[#0a0c13] border border-slate-800 space-y-1 text-xs">
-                <strong className="text-purple-300">Diagnóstico estruturado</strong>
-                <p className="text-slate-300">Testado: {diagnostic.whatWasTested ?? 'N/D'}</p>
-                <p className="text-slate-300">Falhas: {diagnostic.whatFailed ?? 'N/D'}</p>
-                <p className="text-slate-300">Evidência: {diagnostic.evidenceFound ?? 'N/D'}</p>
-                <p className="text-slate-300">Causa provável: {diagnostic.probableCause ?? 'N/D'}</p>
-                <p className="text-slate-300">Recomendação: {diagnostic.recommendedSolution ?? 'N/D'}</p>
-              </div>
+                  <div className="flex items-center gap-4 shrink-0">
+                    <div className="text-right font-mono tabular-nums">
+                      <div
+                        className={`text-sm font-bold ${
+                          !entry.isSuccess || entry.resolveTimeMs === null
+                            ? 'text-slate-500'
+                            : entry.resolveTimeMs <= 20
+                            ? 'text-emerald-400'
+                            : entry.resolveTimeMs <= 50
+                            ? 'text-cyan-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {entry.resolveTimeMs != null ? `${entry.resolveTimeMs} ms` : 'Falhou'}
+                      </div>
+                      {entry.minMs != null && entry.maxMs != null && (
+                        <div className="text-[10px] text-slate-500">
+                          min {entry.minMs} / max {entry.maxMs} ms
+                        </div>
+                      )}
+                    </div>
+
+                    {!entry.isSystemDefault && entry.isSuccess && (
+                      <button
+                        onClick={() =>
+                          void handleApplyDns(entry.dnsIp, entry.secondaryIp, entry.provider)
+                        }
+                        disabled={isApplyingDns || !agentConnected || isCurrentlyActive}
+                        className="px-3 py-1.5 rounded-md border border-slate-700 hover:border-cyan-500/60 hover:text-white disabled:opacity-40 text-xs text-slate-300 cursor-pointer transition-colors"
+                      >
+                        {isCurrentlyActive ? 'Ativo' : 'Usar'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {dnsSource === 'cloud_preview' && !agentConnected && (
+          <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800/80 text-[11px] text-slate-400">
+            Medições feitas pelo servidor de prévia. Para medir diretamente da sua operadora e aplicar o DNS/TCP no Windows em 1 clique, abra o aplicativo Windows instalado ou portátil.
+          </div>
+        )}
+      </div>
+
+      {/* Game Reference Latency Monitor */}
+      <div className="rounded-xl bg-[#0e111a] border border-slate-800/90 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Gamepad2 className="w-4 h-4 text-cyan-400" />
+              Latência TCP para Jogos Instalados ({installedDetectedGames.length})
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {lastMeasuredAt
+                ? `Último teste às ${lastMeasuredAt} · Selecione os jogos abaixo para medir handshake TCP e jitter.`
+                : 'Selecione seus jogos instalados para verificar latência e estabilidade até os serviços oficiais.'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {onRefreshGames && (
+              <button
+                onClick={onRefreshGames}
+                disabled={isScanningGames}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-medium cursor-pointer"
+              >
+                {isScanningGames ? 'Buscando...' : 'Atualizar Jogos'}
+              </button>
             )}
+            <button
+              onClick={() => void measureRealServers()}
+              disabled={isMeasuringGames || selectedGames.length === 0}
+              className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-600/80 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isMeasuringGames ? 'animate-spin' : ''}`} />
+              <span>{isMeasuringGames ? 'Medindo...' : 'Testar Latência'}</span>
+            </button>
+          </div>
+        </div>
+
+        {installedDetectedGames.length === 0 ? (
+          <div className="p-4 rounded-lg bg-slate-950/60 border border-slate-800/80 text-xs text-slate-400">
+            Nenhum jogo instalado foi detectado ainda. Abra o aplicativo no Windows ou clique em "Atualizar Jogos".
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {installedDetectedGames.map((game) => {
+              const isSelected = selectedGames.includes(game.queryEntry);
+              return (
+                <button
+                  key={game.id}
+                  onClick={() => toggleGame(game.queryEntry)}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-cyan-950/50 border-cyan-500/60 text-cyan-100'
+                      : 'bg-[#090b12] border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {game.title}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {measurementError && (
+          <div className="text-xs text-amber-300 bg-amber-950/30 border border-amber-500/30 rounded-lg p-3">
+            {measurementError}
+          </div>
+        )}
+
+        {targets.length > 0 && (
+          <div className="divide-y divide-slate-800/70 border border-slate-800/80 rounded-lg overflow-hidden">
+            {targets.map((srv) => (
+              <div
+                key={srv.id}
+                className="px-4 py-2.5 bg-[#0a0d14] flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-white truncate">{srv.server}</div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    {srv.host} · {srv.protocol}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-5 font-mono tabular-nums">
+                  <div className="text-right">
+                    <span className="block text-[10px] text-slate-500">Latência TCP</span>
+                    <span
+                      className={`font-bold ${
+                        !srv.isSuccess || srv.pingMs === null
+                          ? 'text-rose-400'
+                          : srv.pingMs <= 45
+                          ? 'text-emerald-400'
+                          : srv.pingMs <= 95
+                          ? 'text-cyan-400'
+                          : 'text-amber-400'
+                      }`}
+                    >
+                      {srv.pingMs !== null ? `${srv.pingMs} ms` : srv.tcpHandshakeState}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="block text-[10px] text-slate-500">Jitter</span>
+                    <span className="text-slate-300">
+                      {srv.jitterMs !== null ? `${srv.jitterMs} ms` : '--'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
