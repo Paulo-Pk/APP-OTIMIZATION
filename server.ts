@@ -836,11 +836,19 @@ async function startServer() {
     });
   });
 
-  // Intelligent PC Assistant endpoint
+  // Intelligent PC Assistant endpoint (Gemini multi-turn conversational engine)
   app.post('/api/ai/diagnose', async (req: Request, res: Response) => {
     try {
-      const { hardwareData, userQuestion, diagnosticLogs, userProfile, chatHistory } = req.body;
+      const { hardwareData, userQuestion, userProfile, chatHistory } = req.body || {};
       const questionText = String(userQuestion || '').trim();
+
+      if (!questionText) {
+        return res.status(400).json({
+          success: false,
+          isOffline: false,
+          response: 'Envie uma pergunta ou mensagem para iniciar a conversa.',
+        });
+      }
 
       const safeProfile =
         userProfile && typeof userProfile === 'object'
@@ -852,124 +860,105 @@ async function startServer() {
               assistantCustomInstructions: String(
                 userProfile.assistantCustomInstructions || ''
               ).slice(0, 1000),
-              isGoogleAuthenticated: Boolean(userProfile.isGoogleAuthenticated),
             }
           : null;
 
-      const buildConversationalOfflineReply = () => {
-        const qLower = questionText.toLowerCase();
-        const firstName = safeProfile?.displayName
-          ? safeProfile.displayName.split(' ')[0]
-          : 'usuário';
-        const cpuLoad = hardwareData?.cpu?.load ?? 0;
-        const cpuTemp =
-          hardwareData?.cpu?.temperatureAvailable && hardwareData?.cpu?.temperature > 0
-            ? `${Number(hardwareData.cpu.temperature).toFixed(1)} °C`
-            : 'sensor não exposto';
-        const gpuTemp =
-          hardwareData?.gpu?.temperature > 0
-            ? `${Number(hardwareData.gpu.temperature).toFixed(1)} °C`
-            : 'N/D';
-        const ramPct =
-          hardwareData?.ram?.percentage > 0
-            ? `${Number(hardwareData.ram.percentage).toFixed(1)}% (${hardwareData.ram.usedGB}/${hardwareData.ram.totalGB} GB)`
-            : 'N/D';
-
-        const cleaned = qLower.replace(/[^a-záàâãéêíóôõúç0-9\s]/gi, '').trim();
-        const isGreeting = [
-          'ola',
-          'olá',
-          'oi',
-          'opa',
-          'eae',
-          'e ai',
-          'bom dia',
-          'boa tarde',
-          'boa noite',
-          'tudo bem',
-          'ola tudo bem',
-          'oi tudo bem',
-        ].includes(cleaned);
-
-        if (isGreeting) {
-          return `Olá, **${firstName}**! Tudo ótimo por aqui. Estou monitorando o seu PC em tempo real (**CPU em ${cpuLoad}%**, **GPU a ${gpuTemp}** e **RAM em ${ramPct}**).\n\nComo posso te ajudar hoje? Você pode me perguntar sobre:\n- **Como ganhar mais FPS** ou eliminar travamentos (stuttering);\n- **Temperaturas** da sua CPU e GPU;\n- **Consumo de Memória RAM** e limpeza do sistema;\n- **Latência de rede (Ping/DNS)** ou atualização de **Drivers**.`;
-        }
-
-        return `Analisei sua dúvida sobre **"${questionText}"** com base nos sensores atuais do seu PC (**CPU: ${cpuLoad}% [${cpuTemp}]**, **GPU: ${gpuTemp}**, **RAM: ${ramPct}**):\n\n- Para otimizar desempenho com segurança, salve o seu **Perfil Atual** na **Central de Otimização** antes de aplicar o perfil **Conservador** ou **Equilibrado**.\n- Se notar quedas de FPS ou latência, use o **Laboratório de Desempenho (PresentMon)** ou o **Laboratório de Rede**.\n- Me conte mais detalhes sobre o que está acontecendo no seu PC ou em qual jogo você quer focar!`;
-      };
-
       if (!geminiApiKey || !ai) {
-        return res.status(200).json({
-          success: true,
+        return res.status(503).json({
+          success: false,
           isOffline: true,
-          response: buildConversationalOfflineReply(),
+          response:
+            'O serviço de IA na nuvem não está configurado no servidor no momento. Tente novamente em instantes.',
         });
       }
 
-      const systemPrompt = `Você é o Assistente Inteligente do PC Control Ultimate, um especialista amigável, direto e altamente técnico em Windows 10/11, hardware de PC, otimização de FPS e telemetria real (LibreHardwareMonitor / PresentMon).
-Regras OBRIGATÓRIAS:
-1. Converse naturalmente com o usuário! Se o usuário apenas cumprimentar (ex: "olá", "oi", "bom dia", "tudo bem?"), responda ao cumprimento de forma simpática e natural, cite brevemente 1 ou 2 dados reais da telemetria atual (se disponíveis) e pergunte em que pode ajudar — NÃO despeje um relatório longo padronizado quando o usuário só disse "olá".
-2. Responda especificamente à pergunta que o usuário fez. Cada resposta deve ser adaptada ao texto exato enviado pelo usuário e ao histórico da conversa.
-3. Nunca invente temperaturas ou leituras de sensores quando estiverem zeradas ou indisponíveis.
-4. Nunca recomende desativar Windows Defender, Firewall ou atualizações críticas de segurança.
-5. Trate o usuário pelo nome do Perfil Pessoal quando disponível e leve em conta seus jogos favoritos e objetivo de uso.`;
+      const cpuName = hardwareData?.cpu?.name ? String(hardwareData.cpu.name).slice(0, 80) : '';
+      const cpuLoad =
+        typeof hardwareData?.cpu?.load === 'number' ? `${hardwareData.cpu.load.toFixed(0)}%` : 'N/D';
+      const cpuTemp =
+        hardwareData?.cpu?.temperatureAvailable && Number(hardwareData?.cpu?.temperature) > 0
+          ? `${Number(hardwareData.cpu.temperature).toFixed(1)} °C`
+          : 'indisponível';
+      const gpuName = hardwareData?.gpu?.name ? String(hardwareData.gpu.name).slice(0, 80) : '';
+      const gpuTemp =
+        hardwareData?.gpu?.temperatureAvailable && Number(hardwareData?.gpu?.temperature) > 0
+          ? `${Number(hardwareData.gpu.temperature).toFixed(1)} °C`
+          : 'indisponível';
+      const ramSummary =
+        Number(hardwareData?.ram?.totalGB) > 0
+          ? `${Number(hardwareData.ram.usedGB).toFixed(1)}/${Number(hardwareData.ram.totalGB).toFixed(1)} GB (${Number(hardwareData.ram.percentage).toFixed(0)}%)`
+          : 'indisponível';
+      const pawnIoNote =
+        hardwareData?.cpu?.pawnIoDriverInstalled === false
+          ? 'Driver térmico PawnIO ausente'
+          : hardwareData?.cpu?.pawnIoDriverInstalled === true
+          ? 'Driver PawnIO instalado'
+          : 'status PawnIO desconhecido';
 
-      const profileContextBlock = safeProfile
-        ? `PERFIL PESSOAL DO USUÁRIO (${
-            safeProfile.isGoogleAuthenticated ? 'Conta Google Autenticada' : 'Perfil Local'
-          }):
-- Nome: ${safeProfile.displayName || 'Usuário'}
-- Objetivo Principal do PC: ${safeProfile.usageFocus || 'Não especificado'}
-- Jogos/Aplicativos Prioritários: ${safeProfile.favoriteGames || 'Não especificado'}
-- Notas de Hardware/Setup: ${safeProfile.hardwareNotes || 'Não especificado'}
-- Instruções Personalizadas ao Assistente: ${
-            safeProfile.assistantCustomInstructions || 'Padrão'
-          }
+      const backgroundTelemetryLine = `CPU=${cpuName || 'N/D'} (uso ${cpuLoad}, temp ${cpuTemp}, ${pawnIoNote}) | GPU=${gpuName || 'N/D'} (temp ${gpuTemp}) | RAM=${ramSummary}`;
 
-`
+      const profileLine = safeProfile
+        ? `Perfil do usuário (use apenas se relevante): nome="${safeProfile.displayName || 'não informado'}", foco="${safeProfile.usageFocus || 'geral'}", jogos="${safeProfile.favoriteGames || 'não informados'}", hardware="${safeProfile.hardwareNotes || 'não informado'}", preferências="${safeProfile.assistantCustomInstructions || 'nenhuma'}".`
         : '';
 
-      const formattedHistory = Array.isArray(chatHistory)
-        ? chatHistory
-            .slice(-8)
-            .map((m: any) => `${m?.role === 'user' ? 'USUÁRIO' : 'ASSISTENTE'}: ${String(m?.text || '').slice(0, 600)}`)
-            .join('\n')
-        : '';
+      const systemInstruction = [
+        'Você é o Assistente de IA do PC Control Ultimate.',
+        'REGRAS ESTRITAS DE RESPOSTA:',
+        '1. Seja direto ao ponto, natural e responda EXCLUSIVAMENTE ao que o usuário perguntou, no mesmo idioma dele.',
+        '2. NÃO despeje dados de telemetria (CPU, GPU, RAM, temperaturas), listas de abas do aplicativo ou recomendações não solicitadas.',
+        '3. Se o usuário apenas cumprimentar (ex.: "olá", "oi", "bom dia", "tudo bem"), responda de forma curta e humana em 1 frase e pergunte como ajudar — sem citar números do PC.',
+        '4. Só mencione temperaturas, uso de CPU/GPU/RAM ou o driver PawnIO se o usuário perguntar explicitamente sobre desempenho, hardware, sensores, temperatura ou diagnóstico do PC.',
+        '5. Nunca invente valores de sensores indisponíveis e nunca recomende desativar Windows Defender, Firewall ou atualizações críticas de segurança.',
+        '6. Você pode responder dúvidas técnicas, de jogos, Windows, hardware ou perguntas gerais de forma clara e objetiva.',
+        profileLine,
+        `Contexto silencioso dos sensores (NÃO citar a menos que o usuário pergunte sobre o PC): ${backgroundTelemetryLine}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-      const prompt = `${profileContextBlock}TELEMETRIA ATUAL DO SISTEMA:
-${JSON.stringify(hardwareData, null, 2)}
-
-DIAGNÓSTICOS E LOGS:
-${JSON.stringify(diagnosticLogs || [], null, 2)}
-
-${formattedHistory ? `HISTÓRICO RECENTE DA CONVERSA:\n${formattedHistory}\n\n` : ''}MENSAGEM ATUAL DO USUÁRIO:
-${questionText || 'Analise o estado atual do sistema e recomende ações seguras.'}`;
-
-      let responseText = '';
-      const candidateModels = ['gemini-3-flash-preview', 'gemini-2.5-flash'];
-      for (const modelName of candidateModels) {
-        try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: prompt,
-            config: {
-              systemInstruction: systemPrompt,
-            },
-          });
-          if (response.text) {
-            responseText = response.text;
-            break;
+      // Build clean alternating multi-turn contents array
+      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      if (Array.isArray(chatHistory)) {
+        const recent = chatHistory.slice(-12);
+        for (const item of recent) {
+          const text = String(item?.text || '').trim().slice(0, 4000);
+          if (!text) continue;
+          const role: 'user' | 'model' = item?.role === 'user' ? 'user' : 'model';
+          // Skip leading assistant greeting before first user message
+          if (contents.length === 0 && role === 'model') continue;
+          const prev = contents[contents.length - 1];
+          if (prev && prev.role === role) {
+            prev.parts[0].text += `\n${text}`;
+          } else {
+            contents.push({ role, parts: [{ text }] });
           }
-        } catch {
-          // Try next fallback model
         }
       }
 
+      // Append current user turn (avoid duplicating if client already included it at the tail)
+      const lastTurn = contents[contents.length - 1];
+      if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text.trim() !== questionText) {
+        if (lastTurn && lastTurn.role === 'user') {
+          lastTurn.parts[0].text = `${lastTurn.parts[0].text}\n${questionText}`;
+        } else {
+          contents.push({ role: 'user', parts: [{ text: questionText }] });
+        }
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+        },
+      });
+
+      const responseText = (response.text || '').trim();
       if (!responseText) {
-        return res.status(200).json({
-          success: true,
-          isOffline: true,
-          response: buildConversationalOfflineReply(),
+        return res.status(502).json({
+          success: false,
+          isOffline: false,
+          response: 'A IA retornou uma resposta vazia. Tente reformular sua pergunta.',
         });
       }
 
@@ -978,12 +967,13 @@ ${questionText || 'Analise o estado atual do sistema e recomende ações seguras
         isOffline: false,
         response: responseText,
       });
-    } catch {
-      return res.status(200).json({
-        success: true,
-        isOffline: true,
+    } catch (err: any) {
+      console.error('[PC CONTROL ULTIMATE] /api/ai/diagnose error:', err?.message || err);
+      return res.status(502).json({
+        success: false,
+        isOffline: false,
         response:
-          'Não foi possível conectar ao motor de IA na nuvem neste instante. Verifique sua conexão ou pergunte sobre temperaturas, FPS, memória RAM, drivers ou rede para diagnóstico local.',
+          'Não foi possível obter resposta da IA na nuvem agora. Verifique sua conexão e tente novamente em alguns segundos.',
       });
     }
   });

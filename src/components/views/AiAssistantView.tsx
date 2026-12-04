@@ -92,13 +92,18 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
     if (!customText) setInput('');
     setIsLoading(true);
 
+    const conversationHistory = messages
+      .filter((m, idx) => !(idx === 0 && m.role === 'assistant'))
+      .slice(-10)
+      .map((m) => ({
+        role: m.role,
+        text: m.text,
+      }));
+
     const payload = {
       hardwareData: telemetry,
       userQuestion: textToSend,
-      chatHistory: messages.slice(-8).map((m) => ({
-        role: m.role,
-        text: m.text,
-      })),
+      chatHistory: conversationHistory,
       userProfile: profile.isConnected
         ? {
             displayName: profile.displayName,
@@ -109,10 +114,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
             isGoogleAuthenticated: profile.isGoogleAuthenticated,
           }
         : null,
-      diagnosticLogs: [
-        { component: 'GPU', deltaT: telemetry.gpu.hotspot - telemetry.gpu.temperature },
-        { component: 'CPU', load: telemetry.cpu.load, temp: telemetry.cpu.temperature },
-      ],
     };
 
     const CLOUD_AI_ENDPOINT =
@@ -120,9 +121,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
 
     try {
       let replyText = '';
-      let fallbackOfflineText = '';
+      let cloudErrorText = '';
+      let reachedCloudEndpoint = false;
 
-      // 1. Always try real conversational Gemini AI first (works on Web and inside Windows Desktop .EXE via CORS)
       const isVirtualDesktopHost =
         typeof window !== 'undefined' &&
         window.location.hostname.toLowerCase() === 'app.pccontrol.local';
@@ -138,24 +139,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
-          if (response.ok) {
-            const data = await response.json();
-            if (data?.response) {
-              if (!data.isOffline) {
-                replyText = data.response;
-                break;
-              } else if (!fallbackOfflineText) {
-                fallbackOfflineText = data.response;
-              }
-            }
+          const data = await response.json().catch(() => null);
+          if (response.ok && data?.success && data?.response) {
+            replyText = data.response;
+            reachedCloudEndpoint = true;
+            break;
+          }
+          if (data?.response) {
+            cloudErrorText = data.response;
+            reachedCloudEndpoint = true;
           }
         } catch {
-          // Try next endpoint
+          // Network error — try next endpoint
         }
       }
 
-      // 2. If cloud Gemini was unreachable from browser fetch, try via the local Windows C# Agent (which also proxies to Gemini or provides conversational local fallback)
-      if (!replyText && nativeBridge.getStatus().isConnected) {
+      // Only fall back to local Windows C# Agent when cloud AI could not be reached over the network
+      if (!replyText && !reachedCloudEndpoint && nativeBridge.getStatus().isConnected) {
         const localResult = await nativeBridge.askLocalAssistant(payload);
         if (localResult?.success && localResult.response) {
           replyText = localResult.response;
@@ -164,9 +164,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ telemetry }) =
 
       if (!replyText) {
         replyText =
-          fallbackOfflineText ||
+          cloudErrorText ||
           t.aiAssistant.genericError ||
-          'Não foi possível obter resposta do Assistente nesta tentativa. Tente novamente em alguns segundos.';
+          'Não foi possível obter resposta da IA nesta tentativa. Tente novamente em alguns segundos.';
       }
 
       await appendChatMessage({

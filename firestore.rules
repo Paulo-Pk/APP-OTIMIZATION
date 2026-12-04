@@ -32,6 +32,10 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'paulinho.rle@gmail.com';
+    }
+
     // Pillar 2: Validation Blueprint for UserProfile
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -150,6 +154,105 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Pillar 2: Validation Blueprint for LicenseKey
+    function isValidLicenseKey(data) {
+      return data.keys().hasAll([
+          'code',
+          'tier',
+          'durationType',
+          'status',
+          'note',
+          'createdByUid',
+          'createdAt',
+          'redeemedByUid',
+          'redeemedByEmail',
+          'redeemedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'code',
+          'tier',
+          'durationType',
+          'status',
+          'note',
+          'createdByUid',
+          'createdAt',
+          'redeemedByUid',
+          'redeemedByEmail',
+          'redeemedAtMs'
+        ])
+        && data.code is string
+        && data.code.size() >= 8
+        && data.code.size() <= 64
+        && data.code.matches('^[A-Z0-9\\-]+$')
+        && data.tier is string
+        && data.tier in ['pro']
+        && data.durationType is string
+        && data.durationType in ['lifetime', 'yearly', 'monthly']
+        && data.status is string
+        && data.status in ['available', 'redeemed', 'revoked']
+        && data.note is string
+        && data.note.size() <= 200
+        && data.createdByUid is string
+        && data.createdByUid.size() >= 1
+        && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.redeemedByUid is string
+        && data.redeemedByUid.size() <= 128
+        && data.redeemedByEmail is string
+        && data.redeemedByEmail.size() <= 254
+        && data.redeemedAtMs is int
+        && data.redeemedAtMs >= 0;
+    }
+
+    // Pillar 2: Validation Blueprint for UserLicense
+    function isValidUserLicense(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'plan',
+          'licenseCode',
+          'durationType',
+          'activatedAt',
+          'expiresAtMs'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'plan',
+          'licenseCode',
+          'durationType',
+          'activatedAt',
+          'expiresAtMs'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.plan is string
+        && data.plan in ['pro']
+        && data.licenseCode is string
+        && data.licenseCode.size() >= 8
+        && data.licenseCode.size() <= 64
+        && data.licenseCode.matches('^[A-Z0-9\\-]+$')
+        && data.durationType is string
+        && data.durationType in ['lifetime', 'yearly', 'monthly']
+        && data.activatedAt is timestamp
+        && data.expiresAtMs is int
+        && data.expiresAtMs >= 0;
+    }
+
+    function isValidLicenseExpiry(data) {
+      return (data.durationType == 'lifetime' && data.expiresAtMs == 0)
+        || (data.durationType == 'monthly'
+          && data.expiresAtMs > request.time.toMillis()
+          && data.expiresAtMs <= request.time.toMillis() + 2678400000)
+        || (data.durationType == 'yearly'
+          && data.expiresAtMs > request.time.toMillis()
+          && data.expiresAtMs <= request.time.toMillis() + 31622400000);
+    }
+
     // User Personal Profiles (PII strictly isolated to owner)
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -255,6 +358,133 @@ service cloud.firestore {
           && existing().userId == request.auth.uid
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
+    }
+
+    // Paid PRO License Activation Codes (Admin manages; buyers can atomically redeem 1 available code)
+    match /licenseKeys/{licenseCode} {
+      // Pillar 6 PII Isolation: buyers can only read an available key (empty PII) or their own redeemed key
+      allow get: if isValidId(licenseCode)
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && (
+              resource == null
+              || existing().status == 'available'
+              || existing().redeemedByUid == request.auth.uid
+            )
+          )
+        );
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(licenseCode)
+        && isValidLicenseKey(incoming())
+        && incoming().code == licenseCode
+        && incoming().status == 'available'
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().redeemedByUid == ''
+        && incoming().redeemedByEmail == ''
+        && incoming().redeemedAtMs == 0;
+
+      allow update: if isVerifiedUser()
+        && isValidId(licenseCode)
+        && isValidLicenseKey(incoming())
+        && (
+          // Action 1: Admin revoke or update customer note
+          (
+            isAdmin()
+            && incoming().code == existing().code
+            && incoming().tier == existing().tier
+            && incoming().durationType == existing().durationType
+            && incoming().createdByUid == existing().createdByUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().redeemedByUid == existing().redeemedByUid
+            && incoming().redeemedByEmail == existing().redeemedByEmail
+            && incoming().redeemedAtMs == existing().redeemedAtMs
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note'])
+          )
+          ||
+          // Action 2: Customer single-use atomic redemption (terminal state locked to available -> redeemed)
+          (
+            existing().status == 'available'
+            && incoming().status == 'redeemed'
+            && incoming().redeemedByUid == request.auth.uid
+            && incoming().redeemedByEmail == request.auth.token.email
+            && incoming().redeemedAtMs > 0
+            && incoming().code == existing().code
+            && incoming().tier == existing().tier
+            && incoming().durationType == existing().durationType
+            && incoming().note == existing().note
+            && incoming().createdByUid == existing().createdByUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'redeemedByUid',
+              'redeemedByEmail',
+              'redeemedAtMs'
+            ])
+            && existsAfter(/databases/$(database)/documents/userLicenses/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isAdmin()
+        && isValidId(licenseCode)
+        && existing().status == 'available';
+    }
+
+    // Active User PRO Licenses (bound to verified Google UID)
+    match /userLicenses/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserLicense(incoming())
+        && isValidLicenseExpiry(incoming())
+        && incoming().uid == userId
+        && incoming().activatedAt == request.time
+        && (
+          (
+            isOwner(userId)
+            && incoming().email == request.auth.token.email
+            && get(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.status == 'available'
+            && getAfter(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.status == 'redeemed'
+            && getAfter(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.redeemedByUid == request.auth.uid
+            && incoming().durationType == get(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.durationType
+          )
+          || isAdmin()
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserLicense(incoming())
+        && isValidLicenseExpiry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().activatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'plan',
+          'licenseCode',
+          'durationType',
+          'activatedAt',
+          'expiresAtMs'
+        ])
+        && (
+          (
+            isOwner(userId)
+            && incoming().email == request.auth.token.email
+            && get(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.status == 'available'
+            && getAfter(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.status == 'redeemed'
+            && getAfter(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.redeemedByUid == request.auth.uid
+            && incoming().durationType == get(/databases/$(database)/documents/licenseKeys/$(incoming().licenseCode)).data.durationType
+          )
+          || isAdmin()
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
     }
   }
 }

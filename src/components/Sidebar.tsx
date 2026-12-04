@@ -18,10 +18,13 @@ import {
   Brain,
   Code2,
   Globe,
+  KeyRound,
+  Crown,
 } from 'lucide-react';
 import { TabId, HardwareTelemetry } from '../types';
 import { useI18n } from '../i18n';
 import { isDesktopApp } from '../services/nativeBridge';
+import { useLicense } from '../contexts/LicenseContext';
 
 interface SidebarProps {
   currentTab: TabId;
@@ -39,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isAgentConnected = false,
 }) => {
   const { language, setLanguage, t } = useI18n();
+  const { isAdmin, isPro, planLabel, isTabLocked, openActivationModal } = useLicense();
   const desktopMode = isDesktopApp();
 
   const navGroups: Array<{
@@ -85,6 +89,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'windows-tweaks', label: t.navigation.windowsTweaks, icon: Sliders },
         { id: 'software-hub', label: t.navigation.softwareHub, icon: DownloadCloud },
         { id: 'restore-center', label: t.navigation.restoreCenter, icon: History },
+        ...(isAdmin
+          ? [{ id: 'admin-licenses' as TabId, label: 'Licenças (Admin)', icon: KeyRound }]
+          : []),
         ...(!desktopMode
           ? [{ id: 'dotnet-solution' as TabId, label: t.navigation.dotnetSolution, icon: Code2 }]
           : []),
@@ -123,10 +130,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       />
                       <span className="truncate">{item.label}</span>
                     </div>
-                    {item.count !== undefined && (
-                      <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-200">
-                        {item.count}
+                    {isTabLocked(item.id) ? (
+                      <span className="text-[9px] font-bold tracking-wider uppercase text-purple-400/90 shrink-0">
+                        PRO
                       </span>
+                    ) : (
+                      item.count !== undefined && (
+                        <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-purple-500/25 text-purple-200">
+                          {item.count}
+                        </span>
+                      )
                     )}
                   </button>
                 );
@@ -156,6 +169,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : '0%',
             }}
           />
+        </div>
+
+        <div className="flex items-center justify-between text-slate-400 pt-1.5 border-t border-slate-800/60">
+          <span className="text-[10px] text-slate-500">Plano</span>
+          <button
+            type="button"
+            onClick={openActivationModal}
+            className={`text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+              isPro ? 'text-emerald-400 hover:text-emerald-300' : 'text-purple-400 hover:text-purple-300 underline'
+            }`}
+          >
+            <Crown className="w-3 h-3" />
+            <span>{isPro ? planLabel : 'Ativar PRO'}</span>
+          </button>
         </div>
 
         <div className="flex items-center justify-between text-slate-400 pt-1 border-t border-slate-800/60">

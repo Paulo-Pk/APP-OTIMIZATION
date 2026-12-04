@@ -102,16 +102,21 @@ class NativeBridgeService {
     if (changed) this.notify();
   }
 
-  private async fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit = {},
+    overrideTimeoutMs?: number
+  ): Promise<Response> {
     const path = new URL(url).pathname;
     const timeoutMs =
-      path === '/api/software/install' || path === '/api/software/upgrade' || path === '/api/software/uninstall' ? 5 * 60 * 1000 :
+      overrideTimeoutMs ??
+      (path === '/api/software/install' || path === '/api/software/upgrade' || path === '/api/software/uninstall' ? 5 * 60 * 1000 :
       path === '/api/presentmon/capture' ? 135 * 1000 :
-      path === '/api/debloat/purge' || path === '/api/cleaner/purge-extended' || path === '/api/cleaner/delete-selected' || path === '/api/disk/analyze' || path === '/api/disk/duplicates' ? 120 * 1000 :
+      path === '/api/hardware/install-pawnio' || path === '/api/debloat/purge' || path === '/api/cleaner/purge-extended' || path === '/api/cleaner/delete-selected' || path === '/api/disk/analyze' || path === '/api/disk/duplicates' ? 120 * 1000 :
       path === '/api/debloat/scan' || path === '/api/cleaner/extended-scan' || path === '/api/cleaner/preview' || path === '/api/software/upgrades' || path === '/api/snapshot/create' || path === '/api/snapshot/restore' || path === '/api/diagnostics/repair' ? 60 * 1000 :
       path === '/api/drivers' || path === '/api/drivers/check-updates' || path === '/api/games/discover' || path === '/api/software/installed' || path === '/api/security/posture' || path === '/api/disk/smart' || path === '/api/network/throughput' || path === '/api/network/game-targets' || path === '/api/network/diagnostics' ? 45 * 1000 :
       path === '/api/tweaks/inspect' || path === '/api/diagnostics/system-doctor' || path === '/api/processes/monitor' || path === '/api/startup/list' || path === '/api/privacy/inspect' || path === '/api/peripherals/devices' || path === '/api/ai/diagnose' ? 30 * 1000 :
-      15 * 1000;
+      15 * 1000);
 
     // Keep the deadline active while the caller consumes the response body,
     // not just until the server sends response headers.
@@ -365,6 +370,10 @@ class NativeBridgeService {
           lastUpdated: Date.now(),
           cpu: {
             name: String(read(data, 'cpuModelName') || ''), socket: 'Não informado', temperature: cpuTemp, temperatureAvailable: cpuTempReading !== null,
+            pawnIoDriverInstalled:
+              read(data, 'pawnIoDriverInstalled') === undefined || read(data, 'pawnIoDriverInstalled') === null
+                ? null
+                : Boolean(read(data, 'pawnIoDriverInstalled')),
             load: numeric(read(data, 'cpuTotalLoad')), frequencyGHz: cpuClockMhz / 1000,
             cores: cpuPhysicalCores, threads: cpuLogicalProcessors, powerWatts: numeric(read(data, 'cpuPowerWatts')), voltageV: cpuVoltageReading ?? 0, coreList: cpuCoreList,
           },
@@ -1569,6 +1578,44 @@ class NativeBridgeService {
     }
 
     return '';
+  }
+
+  public async installThermalDriverPawnIo(): Promise<{
+    success: boolean;
+    pawnIoInstalled?: boolean;
+    sensorsReopened?: boolean;
+    cpuTemperatureAfter?: number | null;
+    message?: string;
+    error?: string;
+  }> {
+    if (!this.agentStatus.isConnected) {
+      return { success: false, error: 'Agente Windows desconectado.' };
+    }
+    try {
+      const res = await this.fetchWithTimeout(
+        `${LOCAL_AGENT_URL}/api/hardware/install-pawnio`,
+        {
+          method: 'POST',
+          headers: this.getAuthHeaders(),
+          body: JSON.stringify({ userConfirmed: true }),
+        },
+        60000
+      );
+      const data = await res.json().catch(() => ({}));
+      return {
+        success: res.ok && Boolean(data.success),
+        pawnIoInstalled: Boolean(data.pawnIoInstalled),
+        sensorsReopened: Boolean(data.sensorsReopened),
+        cpuTemperatureAfter: data.cpuTemperatureAfter ?? null,
+        message: data.message,
+        error: data.error || (!res.ok ? data.message || `HTTP ${res.status}` : undefined),
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Falha ao comunicar com o Agente Windows para instalar o PawnIO.',
+      };
+    }
   }
 }
 

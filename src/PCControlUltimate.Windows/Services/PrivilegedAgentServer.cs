@@ -681,6 +681,22 @@ public class PrivilegedAgentServer : IDisposable
                 return;
             }
 
+            if (path == "/api/hardware/thermal-driver-status" && req.HttpMethod == "GET")
+            {
+                bool installed = LibreHardwareMonitorWrapper.IsPawnIoInstalled();
+                bool isAdmin = UacElevationBridge.IsRunningAsAdministrator();
+                await SendJsonAsync(res, new
+                {
+                    success = true,
+                    pawnIoInstalled = installed,
+                    isElevated = isAdmin,
+                    message = installed
+                        ? "Driver térmico PawnIO instalado."
+                        : "Driver térmico PawnIO não detectado (necessário para temperatura de CPUs Intel e AMD no Windows 10/11)."
+                });
+                return;
+            }
+
             if (path == "/api/display/info" && req.HttpMethod == "GET")
             {
                 var disp = DisplaySettingsService.GetPrimaryDisplayInfo();
@@ -1792,6 +1808,44 @@ public class PrivilegedAgentServer : IDisposable
                         return;
                     }
 
+                    if (path == "/api/hardware/install-pawnio")
+                    {
+                        bool confirmed = doc.RootElement.TryGetProperty("userConfirmed", out var confEl) &&
+                                         confEl.ValueKind == JsonValueKind.True;
+                        if (!confirmed)
+                        {
+                            await SendJsonAsync(res, new { success = false, error = "Confirmação explícita necessária para instalar o driver térmico PawnIO." }, 400);
+                            return;
+                        }
+
+                        var (installOk, installMessage, installedNow) = await InstallPawnIoThermalDriverAsync(cancellationToken);
+                        bool reopened = false;
+                        float? cpuTempAfter = null;
+
+                        if (installedNow && _hardwareMonitor is LibreHardwareMonitorWrapper lhmWrapper)
+                        {
+                            reopened = await lhmWrapper.ReopenSensorsAsync(cancellationToken);
+                            try
+                            {
+                                await Task.Delay(500, cancellationToken);
+                                var freshSnap = await lhmWrapper.CaptureSnapshotAsync();
+                                cpuTempAfter = freshSnap.CpuPackageTemp;
+                            }
+                            catch { }
+                        }
+
+                        WriteAuditLog("PAWNIO_DRIVER_INSTALL", $"{(installOk ? "OK" : "FAIL")}: {installMessage}");
+                        await SendJsonAsync(res, new
+                        {
+                            success = installOk,
+                            pawnIoInstalled = installedNow,
+                            sensorsReopened = reopened,
+                            cpuTemperatureAfter = cpuTempAfter,
+                            message = installMessage
+                        }, installOk ? 200 : 500);
+                        return;
+                    }
+
                     if (path == "/api/ai/diagnose")
                     {
                         string userQuestion = doc.RootElement.TryGetProperty("userQuestion", out var qEl)
@@ -1848,7 +1902,7 @@ public class PrivilegedAgentServer : IDisposable
                         }
                         catch
                         {
-                            // Fallback to conversational local assistant if offline
+                            // Fallback to concise local reply if offline
                         }
 
                         string localAnswer = BuildLocalDiagnosticAssistantResponse(
@@ -2125,6 +2179,94 @@ public class PrivilegedAgentServer : IDisposable
         return (true, 200, new { success = true, message = "Autenticação enviada com sucesso para o PC Control Ultimate." });
     }
 
+    private static async Task<(bool Success, string Message, bool Installed)> InstallPawnIoThermalDriverAsync(
+        CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return (false, "A instalação do driver PawnIO só é suportada no Windows.", false);
+        }
+
+        if (LibreHardwareMonitorWrapper.IsPawnIoInstalled())
+        {
+            return (true, "Driver térmico PawnIO já está instalado. Sensores reinicializados.", true);
+        }
+
+        // 1. Try Winget official package (namazso.PawnIO) first
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "winget.exe",
+                Arguments = "install -e --id namazso.PawnIO --silent --accept-package-agreements --accept-source-agreements",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc != null)
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+                await proc.WaitForExitAsync(timeoutCts.Token);
+                if (LibreHardwareMonitorWrapper.IsPawnIoInstalled())
+                {
+                    return (true, "Driver térmico PawnIO instalado com sucesso via Winget! Leituras de CPU (Intel/AMD) ativadas.", true);
+                }
+            }
+        }
+        catch
+        {
+            // Fallback to direct official signed installer download
+        }
+
+        // 2. Fallback: download official signed PawnIO_setup.exe from GitHub Releases (namazso/PawnIO.Setup)
+        try
+        {
+            const string officialPawnIoUrl = "https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe";
+            string tempSetupPath = Path.Combine(Path.GetTempPath(), "PawnIO_setup.exe");
+
+            using var dlClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("PCControlUltimate/2.5");
+            byte[] exeBytes = await dlClient.GetByteArrayAsync(officialPawnIoUrl, cancellationToken);
+            if (exeBytes.Length > 32 * 1024 && exeBytes[0] == (byte)'M' && exeBytes[1] == (byte)'Z')
+            {
+                await File.WriteAllBytesAsync(tempSetupPath, exeBytes, cancellationToken);
+
+                bool isElevated = UacElevationBridge.IsRunningAsAdministrator();
+                var setupPsi = new ProcessStartInfo
+                {
+                    FileName = tempSetupPath,
+                    Arguments = "-install -silent",
+                    UseShellExecute = !isElevated,
+                    Verb = isElevated ? string.Empty : "runas",
+                    CreateNoWindow = isElevated
+                };
+                using var setupProc = Process.Start(setupPsi);
+                if (setupProc != null)
+                {
+                    using var setupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    setupCts.CancelAfter(TimeSpan.FromSeconds(45));
+                    await setupProc.WaitForExitAsync(setupCts.Token);
+                }
+
+                try { File.Delete(tempSetupPath); } catch { }
+
+                if (LibreHardwareMonitorWrapper.IsPawnIoInstalled())
+                {
+                    return (true, "Driver térmico PawnIO instalado com sucesso! Leituras de temperatura da CPU ativadas.", true);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Não foi possível instalar o driver PawnIO automaticamente ({ex.Message}). Tente executar o aplicativo como Administrador ou baixe em pawnio.eu.", false);
+        }
+
+        return (false, "O instalador do PawnIO foi executado, mas o serviço ainda não apareceu. Reinicie o PC ou instale manualmente via pawnio.eu.", LibreHardwareMonitorWrapper.IsPawnIoInstalled());
+    }
+
     private static string BuildLocalDiagnosticAssistantResponse(
         string question,
         HardwareSnapshot? snap,
@@ -2135,23 +2277,8 @@ public class PrivilegedAgentServer : IDisposable
         string q = question.Trim().ToLowerInvariant();
         string firstName = !string.IsNullOrWhiteSpace(profileName)
             ? profileName.Trim().Split(' ')[0]
-            : "usuário";
+            : "";
 
-        double? ramUsagePercent = (snap?.RamUsedGb.HasValue == true && snap.RamTotalGb.HasValue && snap.RamTotalGb.Value > 0)
-            ? Math.Round((snap.RamUsedGb.Value / snap.RamTotalGb.Value) * 100.0, 1)
-            : null;
-
-        string cpuTempBrief = snap?.CpuPackageTemp.HasValue == true
-            ? $"{snap.CpuPackageTemp.Value:F1} °C"
-            : "sensor térmico indisponível neste modelo";
-        string gpuTempBrief = snap?.GpuCoreTemp.HasValue == true
-            ? $"{snap.GpuCoreTemp.Value:F1} °C"
-            : "N/D";
-        string ramBrief = ramUsagePercent.HasValue
-            ? $"{ramUsagePercent.Value:F1}% ({snap!.RamUsedGb!.Value:F1}/{snap.RamTotalGb!.Value:F1} GB)"
-            : "N/D";
-
-        // Check if the user is just greeting or chatting casually
         string cleanedGreeting = new string(q.Where(c => char.IsLetterOrDigit(c) || char.IsWhiteSpace(c)).ToArray()).Trim();
         bool isGreetingOnly = cleanedGreeting is "ola" or "olá" or "oi" or "opa" or "eae" or "e ai" or "e aí" or
                               "bom dia" or "boa tarde" or "boa noite" or "hey" or "hello" or "hi" or
@@ -2159,105 +2286,25 @@ public class PrivilegedAgentServer : IDisposable
 
         if (isGreetingOnly)
         {
-            return $"Olá, **{firstName}**! Tudo ótimo por aqui e pronto para ajudar com o seu PC.\n\n" +
-                   $"No momento, sua máquina está operando com **GPU a {gpuTempBrief}**, **RAM em {ramBrief}** e **CPU com {snap?.CpuTotalLoad ?? 0:F1}% de uso** ({cpuTempBrief}).\n\n" +
-                   "Sobre o que você quer conversar ou analisar agora? Posso te ajudar com:\n" +
-                   "- **Aumento de FPS e estabilidade** nos seus jogos;\n" +
-                   "- **Temperaturas** da CPU e placa de vídeo (Hotspot e pasta térmica);\n" +
-                   "- **Redução de uso de Memória RAM** e inicialização do Windows;\n" +
-                   "- **Ping, perda de pacotes e DNS** para partidas competitivas;\n" +
-                   "- **Atualização de drivers** oficiais.";
+            return string.IsNullOrWhiteSpace(firstName)
+                ? "Olá! Como posso te ajudar agora?"
+                : $"Olá, {firstName}! Como posso te ajudar agora?";
         }
 
-        if (q.Contains("quem e voce") || q.Contains("quem é você") || q.Contains("o que voce faz") || q.Contains("como funciona"))
+        if (q.Contains("temp") || q.Contains("quente") || q.Contains("calor") || q.Contains("thermal") || q.Contains("hotspot"))
         {
-            return $"Sou o **Assistente Inteligente do PC Control Ultimate**, desenvolvido para analisar em tempo real os sensores reais do seu hardware (CPU, GPU, Memória RAM, Rede e Registro do Windows) e recomendar otimizações seguras e 100% reversíveis.\n\n" +
-                   "Pode me perguntar qualquer dúvida sobre desempenho em jogos, travamentos (stuttering), temperaturas, rede ou qual perfil da **Central de Otimização** é melhor para o seu PC!";
+            string cpuStr = snap?.CpuPackageTemp.HasValue == true
+                ? $"CPU a {snap.CpuPackageTemp.Value:F1} °C"
+                : (snap?.PawnIoDriverInstalled == false
+                    ? "CPU sem leitura (instale o driver térmico PawnIO no Painel Central)"
+                    : "CPU sem sensor térmico reportado");
+            string gpuStr = snap?.GpuCoreTemp.HasValue == true
+                ? $"GPU a {snap.GpuCoreTemp.Value:F1} °C (Hotspot {(snap.GpuHotspotTemp ?? snap.GpuCoreTemp.Value):F1} °C)"
+                : "GPU sem leitura";
+            return $"Leitura atual: **{cpuStr}** e **{gpuStr}**. Se quiser, posso te ajudar a baixar essas temperaturas.";
         }
 
-        var sb = new StringBuilder();
-
-        if (q.Contains("temp") || q.Contains("quente") || q.Contains("calor") || q.Contains("thermal") || q.Contains("pasta") || q.Contains("hotspot") || q.Contains("cpu"))
-        {
-            sb.AppendLine($"### Análise Térmica em Tempo Real para {firstName}");
-            if (snap?.CpuPackageTemp.HasValue == true)
-            {
-                double ct = snap.CpuPackageTemp.Value;
-                sb.AppendLine($"- **Temperatura da CPU**: **{ct:F1} °C** (Uso atual: {snap.CpuTotalLoad ?? 0:F1}%). {(ct >= 85 ? "Está elevada! Verifique o cooler, fluxo de ar do gabinete e pasta térmica." : "Está em uma faixa segura de operação.")}");
-            }
-            else
-            {
-                sb.AppendLine($"- **CPU**: Uso atual em **{snap?.CpuTotalLoad ?? 0:F1}%**. A placa-mãe/BIOS atual não expôs a telemetria térmica direta via ACPI/SuperIO.");
-            }
-
-            if (snap?.GpuCoreTemp.HasValue == true)
-            {
-                double gt = snap.GpuCoreTemp.Value;
-                double hs = snap.GpuHotspotTemp ?? gt;
-                double delta = Math.Round(hs - gt, 1);
-                sb.AppendLine($"- **GPU**: Núcleo a **{gt:F1} °C** | Hotspot a **{hs:F1} °C** (Delta térmico: **{delta:F1} °C** — {(delta > 20 ? "acima de 20 °C indica necessidade de revisão de pasta/thermal pads" : "excelente dissipação térmica")}).");
-            }
-            return sb.ToString().Trim();
-        }
-
-        if (q.Contains("fps") || q.Contains("trav") || q.Contains("stutter") || q.Contains("lag") || q.Contains("jogo") || q.Contains("game") || q.Contains("otimiz"))
-        {
-            sb.AppendLine($"### Recomendação de Desempenho e FPS");
-            sb.AppendLine($"Analisei seu sistema agora (**CPU em {snap?.CpuTotalLoad ?? 0:F1}%**, **GPU a {gpuTempBrief}**, **RAM em {ramBrief}**):");
-            sb.AppendLine("1. **Central de Otimização**: Antes de aplicar os perfis **Conservador** ou **Equilibrado**, clique em **Salvar Perfil Atual** para poder voltar às suas configurações originais quando quiser.");
-            if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 65)
-            {
-                sb.AppendLine($"2. **Alívio de Memória RAM ({ramBrief})**: Seu consumo de RAM está considerável. Feche navegadores ou aplicativos pesados em segundo plano na aba **Processos** antes de abrir o jogo.");
-            }
-            sb.AppendLine("3. **Modo Jogo e PresentMon**: Na **Central de Jogos**, ative o **Modo Jogo Reversível** e meça a estabilidade de quadros (1% Low) no **Laboratório de Desempenho**.");
-            if (!string.IsNullOrWhiteSpace(favoriteGames))
-            {
-                sb.AppendLine($"4. **Foco nos seus jogos ({favoriteGames})**: Mantenha o driver de vídeo atualizado na **Central de Drivers**.");
-            }
-            return sb.ToString().Trim();
-        }
-
-        if (q.Contains("rede") || q.Contains("ping") || q.Contains("internet") || q.Contains("wifi") || q.Contains("wi-fi") || q.Contains("dns") || q.Contains("pacote"))
-        {
-            sb.AppendLine("### Diagnóstico de Rede e Latência");
-            sb.AppendLine("- Acesse o **Laboratório de Rede** para medir latência ICMP, Handshake TCP, tempo de resolução DNS (Cloudflare 1.1.1.1 / Google 8.8.8.8) e velocidade real de download.");
-            sb.AppendLine("- Para jogos competitivos, prefira conexão via **cabo Ethernet** ou Wi-Fi 5 GHz/6 GHz para manter o jitter abaixo de 5 ms.");
-            return sb.ToString().Trim();
-        }
-
-        if (q.Contains("driver") || q.Contains("atualiz"))
-        {
-            sb.AppendLine("### Verificação de Drivers");
-            sb.AppendLine("- Na **Central de Drivers**, você encontra a **Versão Instalada** de cada componente do seu PC comparada com o status WHQL.");
-            sb.AppendLine("- Clique em **Verificar Versão Oficial** para consultar atualizações pelo Windows Update / Winget ou abrir diretamente a página oficial da NVIDIA, AMD, Intel ou Realtek.");
-            return sb.ToString().Trim();
-        }
-
-        if (q.Contains("ram") || q.Contains("mem") || q.Contains("disco") || q.Contains("limp") || q.Contains("lento") || q.Contains("inicia"))
-        {
-            sb.AppendLine($"### Análise de Memória e Armazenamento");
-            sb.AppendLine($"- **Uso atual de RAM**: **{ramBrief}**.");
-            sb.AppendLine("- Utilize a aba **Limpar PC** para remover caches temporários com segurança.");
-            sb.AppendLine("- Na aba **Inicialização**, desative aplicativos desnecessários que iniciam junto com o Windows para liberar memória logo ao ligar o computador.");
-            return sb.ToString().Trim();
-        }
-
-        // Conversational response for any other question
-        sb.AppendLine($"Entendi sua mensagem sobre **\"{question.Trim()}\"**.");
-        sb.AppendLine();
-        sb.AppendLine($"Com base na telemetria em tempo real do seu PC agora (**CPU: {snap?.CpuTotalLoad ?? 0:F1}%**, **GPU: {gpuTempBrief}**, **RAM: {ramBrief}**):");
-        if (ramUsagePercent.HasValue && ramUsagePercent.Value >= 75)
-        {
-            sb.AppendLine($"- Sua **Memória RAM** está em **{ramUsagePercent.Value:F0}%** de uso. Recomendo verificar a aba **Processos** ou usar o **Limpar PC**.");
-        }
-        else
-        {
-            sb.AppendLine("- Os recursos principais do seu sistema estão estáveis e sem sobrecarga crítica no momento.");
-        }
-        sb.AppendLine("- Se quiser otimizar para jogos com total segurança, salve seu **Perfil Atual** na **Central de Otimização** e aplique o perfil **Equilibrado**.");
-        sb.AppendLine("- Me diga se quiser que eu aprofunde em **FPS/Jogos**, **Temperaturas**, **Rede/Ping**, **Memória RAM** ou **Drivers**!");
-
-        return sb.ToString().Trim();
+        return "Estou sem conexão com o servidor de IA na nuvem neste momento. Assim que a conexão voltar, conseguirei responder sua pergunta de forma completa.";
     }
 
     private void PruneExpiredGoogleAuthSessions()

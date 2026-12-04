@@ -7,11 +7,13 @@ import {
   Globe,
   RefreshCw,
   User,
+  Crown,
 } from 'lucide-react';
 import { TabId } from '../types';
 import { useI18n } from '../i18n';
 import { nativeBridge, NativeAgentStatus, isDesktopApp } from '../services/nativeBridge';
 import { useUserProfile } from '../contexts/UserProfileContext';
+import { useLicense } from '../contexts/LicenseContext';
 import { DownloadAppModal } from './modals/DownloadAppModal';
 
 interface HeaderProps {
@@ -34,6 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const { language, setLanguage, t } = useI18n();
   const { profile, openProfileModal } = useUserProfile();
+  const { isPro, planLabel, openActivationModal } = useLicense();
   const [agentStatus, setAgentStatus] = useState<NativeAgentStatus>(nativeBridge.getStatus());
   const [isCheckingAgent, setIsCheckingAgent] = useState<boolean>(false);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState<boolean>(false);
@@ -109,6 +112,23 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right Controls & Actions */}
       <div className="flex items-center gap-3">
+        {/* PRO License Status / Activation Button */}
+        <button
+          type="button"
+          onClick={openActivationModal}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs transition-colors cursor-pointer ${
+            isPro
+              ? 'bg-emerald-950/40 hover:bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
+              : 'bg-purple-950/50 hover:bg-purple-900/60 border-purple-500/40 text-purple-200'
+          }`}
+          title={isPro ? `Licença ativa: ${planLabel}` : 'Inserir código pago para desbloquear PC Control Ultimate PRO'}
+        >
+          <Crown className={`w-3.5 h-3.5 ${isPro ? 'text-emerald-400' : 'text-purple-400'}`} />
+          <span className="font-bold text-[11px] whitespace-nowrap">
+            {isPro ? planLabel : 'Ativar PRO'}
+          </span>
+        </button>
+
         {/* Google Account / Personal Profile Button */}
         <button
           onClick={openProfileModal}

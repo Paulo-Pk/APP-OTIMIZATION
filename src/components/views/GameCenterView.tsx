@@ -11,6 +11,7 @@ import {
   Plus,
   Trash2,
   X,
+  Layers,
 } from 'lucide-react';
 import { GameProfile } from '../../types';
 import { useI18n } from '../../i18n';
@@ -149,6 +150,7 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
   const { t } = useI18n();
   const [activeSubTab, setActiveSubTab] = useState<GameCenterSubTab>('library');
   const [activePlatformFilter, setActivePlatformFilter] = useState<string>('all');
+  const [showComplements, setShowComplements] = useState<boolean>(false);
 
   // Reversible Game Mode state
   const [gameModeSession, setGameModeSession] = useState<any | null>(null);
@@ -237,8 +239,12 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
     await loadGameModeStatus();
   };
 
+  const mainGames = games.filter((g) => !g.isComplement);
+  const complementGames = games.filter((g) => g.isComplement);
+  const visibleBaseGames = showComplements ? games : mainGames;
+
   const availablePlatforms = Array.from(
-    new Set(games.map((g) => g.platform).filter(Boolean))
+    new Set(visibleBaseGames.map((g) => g.platform).filter(Boolean))
   );
 
   const effectivePlatformFilter =
@@ -246,7 +252,7 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
       ? activePlatformFilter
       : 'all';
 
-  const filteredGames = games.filter((g) => {
+  const filteredGames = visibleBaseGames.filter((g) => {
     if (effectivePlatformFilter === 'all') return true;
     return g.platform.toLowerCase() === effectivePlatformFilter.toLowerCase();
   });
@@ -267,8 +273,9 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
           </p>
         </div>
 
-        <div className="text-right text-[11px] leading-relaxed text-slate-400">
-          {games.length} jogo(s) na biblioteca
+        <div className="text-right text-[11px] leading-relaxed text-slate-400 font-mono tabular-nums">
+          {mainGames.length} jogo(s) principais
+          {complementGames.length > 0 && ` · ${complementGames.length} complemento(s)/DLC`}
         </div>
       </div>
 
@@ -318,13 +325,30 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
                         : 'bg-[#151926] text-slate-400 hover:text-slate-200 hover:bg-[#1a2030] border border-slate-800'
                     }`}
                   >
-                    {platform === 'all' ? `${t.gameCenter.allGames} (${games.length})` : platform}
+                    {platform === 'all' ? `${t.gameCenter.allGames} (${visibleBaseGames.length})` : platform}
                   </button>
                 );
               })}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowComplements((prev) => !prev)}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  showComplements
+                    ? 'bg-purple-600/20 border-purple-500/50 text-purple-200'
+                    : 'bg-[#151926] hover:bg-[#1c2133] border-slate-700 text-slate-300'
+                }`}
+                title="Exibir ou ocultar DLCs, expansões e conteúdos complementares do mesmo jogo"
+              >
+                <Layers className="w-3.5 h-3.5 text-purple-400" />
+                <span>
+                  {showComplements
+                    ? `Ocultar complementos/DLCs (${complementGames.length})`
+                    : `Mostrar complementos/DLCs (${complementGames.length})`}
+                </span>
+              </button>
               {onRefreshGames && (
                 <button
                   type="button"
@@ -410,6 +434,11 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
                     <h3 className="font-bold text-sm text-white truncate" title={game.title}>
                       {game.title}
                     </h3>
+                    {game.isComplement && (
+                      <div className="text-[11px] text-purple-300/90 truncate mt-0.5">
+                        Complemento · {game.parentGameTitle || 'DLC / Conteúdo adicional'}
+                      </div>
+                    )}
                     <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5" title={game.executablePath}>
                       {game.executablePath.split('\\').pop()}
                     </div>
@@ -530,7 +559,7 @@ export const GameCenterView: React.FC<GameCenterViewProps> = ({
                     className="w-full px-3 py-2 rounded-lg bg-[#0a0c13] border border-slate-800 text-white outline-none focus:border-purple-500"
                   >
                     <option value="Sessão Geral de Jogo">Sessão Geral de Jogo</option>
-                    {games.map((g) => (
+                    {mainGames.map((g) => (
                       <option key={g.id} value={g.title}>{g.title} ({g.platform})</option>
                     ))}
                   </select>

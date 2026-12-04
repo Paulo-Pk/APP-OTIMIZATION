@@ -6,6 +6,7 @@ using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32;
 using LibreHardwareMonitor.Hardware;
 using PCControlUltimate.Core.Interfaces;
 using PCControlUltimate.Core.Models;
@@ -105,6 +106,73 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
                 LastCommunicationError = $"Falha ao inicializar sensores de hardware (verifique elevação UAC): {ex.Message}";
             }
             return Task.CompletedTask;
+        }
+        finally
+        {
+            _captureLock.Release();
+        }
+    }
+
+    public static bool IsPawnIoInstalled()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var serviceKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\PawnIO");
+            if (serviceKey != null) return true;
+        }
+        catch { }
+
+        try
+        {
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string sysDir = Environment.SystemDirectory;
+            if (File.Exists(Path.Combine(programFiles, "PawnIO", "PawnIO.sys")) ||
+                File.Exists(Path.Combine(programFiles, "PawnIO", "PawnIOLib.dll")) ||
+                File.Exists(Path.Combine(sysDir, "drivers", "PawnIO.sys")))
+            {
+                return true;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    public async Task<bool> ReopenSensorsAsync(CancellationToken cancellationToken = default)
+    {
+        await _captureLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed || !OperatingSystem.IsWindows()) return false;
+            try
+            {
+                if (_computer is Computer existing)
+                {
+                    existing.Close();
+                }
+            }
+            catch { }
+
+            _computer = null;
+            _cachedWmiCpuTempC = null;
+            _lastWmiCpuTempProbeUtc = DateTime.MinValue;
+
+            try
+            {
+                EnsureComputer().Open();
+                IsAvailable = true;
+                CurrentStatus = SensorReadingStatus.Available;
+                LastCommunicationError = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                IsAvailable = false;
+                CurrentStatus = SensorReadingStatus.CommunicationFailure;
+                LastCommunicationError = $"Falha ao reinicializar sensores após instalar driver térmico: {ex.Message}";
+                return false;
+            }
         }
         finally
         {
@@ -671,7 +739,8 @@ public class LibreHardwareMonitorWrapper : IHardwareMonitorService
             _cachedLogicalProcessors,
             _cachedRamGeneration,
             _cachedRamSpeedMt,
-            motherboardModel
+            motherboardModel,
+            PawnIoDriverInstalled: OperatingSystem.IsWindows() ? IsPawnIoInstalled() : null
         );
 
         return Task.FromResult(snapshot);

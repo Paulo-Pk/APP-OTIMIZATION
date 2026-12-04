@@ -8,9 +8,12 @@ import {
   Activity,
   CheckCircle2,
   AlertCircle,
+  Download,
+  RefreshCw,
 } from 'lucide-react';
 import { HardwareTelemetry, TabId } from '../../types';
 import { useI18n } from '../../i18n';
+import { nativeBridge } from '../../services/nativeBridge';
 
 interface DashboardViewProps {
   telemetry: HardwareTelemetry;
@@ -31,6 +34,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   isElevated = false,
 }) => {
   const { t } = useI18n();
+  const [installingPawnIo, setInstallingPawnIo] = useState(false);
+  const [pawnIoFeedback, setPawnIoFeedback] = useState<string | null>(null);
+
+  const handleInstallPawnIo = async () => {
+    setInstallingPawnIo(true);
+    setPawnIoFeedback(null);
+    const res = await nativeBridge.installThermalDriverPawnIo();
+    setInstallingPawnIo(false);
+    if (res.success) {
+      setPawnIoFeedback(
+        res.cpuTemperatureAfter
+          ? `Driver PawnIO ativado (${res.cpuTemperatureAfter.toFixed(1)}°C)`
+          : res.message || 'Driver térmico PawnIO instalado!'
+      );
+    } else {
+      setPawnIoFeedback(res.error || res.message || 'Não foi possível instalar o driver PawnIO.');
+    }
+  };
 
   const isTelemetryAvailable =
     telemetry.cpu.cores > 0 ||
@@ -255,6 +276,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               style={{ width: `${Math.min(100, Math.max(0, telemetry.cpu.load))}%` }}
             />
           </div>
+
+          {isAgentConnected && !hasCpuTemp && (
+            <div className="pt-2 border-t border-slate-800/70 space-y-1.5">
+              <button
+                onClick={() => void handleInstallPawnIo()}
+                disabled={installingPawnIo}
+                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-200 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                title="Instala o driver assinado PawnIO necessário para leitura térmica de CPUs Intel e AMD no Windows 10/11"
+              >
+                {installingPawnIo ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {installingPawnIo
+                    ? 'Instalando driver PawnIO...'
+                    : 'Ativar Temperatura CPU (Driver PawnIO)'}
+                </span>
+              </button>
+              {pawnIoFeedback && (
+                <p className="text-[10px] text-slate-300 leading-snug">{pawnIoFeedback}</p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 2. GPU Card */}

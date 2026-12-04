@@ -16,7 +16,8 @@ export type TabId =
   | 'software-hub'
   | 'restore-center'
   | 'ai-assistant'
-  | 'dotnet-solution';
+  | 'dotnet-solution'
+  | 'admin-licenses';
 
 export type OptimizationLevel = 'conservative' | 'balanced' | 'advanced';
 export type RiskLevel = 'Baixo' | 'Médio' | 'Alto';
@@ -104,6 +105,7 @@ export interface CpuTelemetry {
   socket: string;
   temperature: number;
   temperatureAvailable?: boolean;
+  pawnIoDriverInstalled?: boolean | null;
   load: number;
   frequencyGHz: number;
   cores: number;
@@ -202,6 +204,8 @@ export interface GameProfile {
   lastPlayed?: string;
   averageFps?: number;
   boostEnabled: boolean;
+  isComplement?: boolean;
+  parentGameTitle?: string;
 }
 
 export interface PresentMonSession {

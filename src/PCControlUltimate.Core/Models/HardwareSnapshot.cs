@@ -90,7 +90,8 @@ public record HardwareSnapshot(
     int? CpuLogicalProcessors = null,
     string? RamGeneration = null,
     int? RamSpeedMt = null,
-    string? MotherboardModelName = null
+    string? MotherboardModelName = null,
+    bool? PawnIoDriverInstalled = null
 )
 {
     public SensorReadingStatus Status => MonitorStatus;
