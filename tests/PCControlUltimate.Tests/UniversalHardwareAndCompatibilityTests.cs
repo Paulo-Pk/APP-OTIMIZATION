@@ -1068,4 +1068,28 @@ Mozilla Firefox                  Mozilla.Firefox                   131.0.3      
             currentTemperature, currentPriority, candidateTemperature, candidatePriority));
     }
 
+    [Theory]
+    [InlineData(0f, false, 0f)]
+    [InlineData(-10f, false, 0f)]
+    [InlineData(2732f, false, 0f)]
+    [InlineData(3282f, true, 55.05f)]
+    [InlineData(328f, true, 54.85f)]
+    [InlineData(54.5f, true, 54.5f)]
+    public void NormalizeThermalZoneValueToCelsius_SupportsTenthsOfKelvin_Kelvin_AndCelsius_WhileRejectingZero(
+        float rawValue,
+        bool expectedValid,
+        float expectedCelsius)
+    {
+        float? normalized = LibreHardwareMonitorWrapper.NormalizeThermalZoneValueToCelsius(rawValue);
+        if (!expectedValid)
+        {
+            Assert.Null(normalized);
+        }
+        else
+        {
+            Assert.NotNull(normalized);
+            Assert.InRange(normalized!.Value, expectedCelsius - 0.1f, expectedCelsius + 0.1f);
+        }
+    }
+
 }

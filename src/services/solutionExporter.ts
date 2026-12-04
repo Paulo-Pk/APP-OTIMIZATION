@@ -16,6 +16,7 @@ export interface PackageManifestInfo {
   chunkSizeBytes?: number;
   totalChunks?: number;
   releaseTag?: string;
+  publishedAt?: string;
   directDownloadUrl?: string;
   githubReleasesUrl?: string;
   githubActionsUrl?: string;

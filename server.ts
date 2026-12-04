@@ -302,24 +302,28 @@ async function startServer() {
         }
       };
 
-      // Root files (1-click Windows Setup EXE builder, 1-click Portable builder, guide, solution file)
+      // Root files (1-click Windows Setup EXE builder, 1-click Portable builder, guide, solution file, project configs)
       await addFileIfExists('INSTALAR_PC_CONTROL_ULTIMATE.bat');
       await addFileIfExists('CRIAR_VERSAO_PORTATIL.bat');
       await addFileIfExists('LEIA_ME_INSTALACAO.txt');
       await addFileIfExists('PCControlUltimate.sln');
       await addFileIfExists('README.md');
+      await addFileIfExists('package.json');
+      await addFileIfExists('tsconfig.json');
+      await addFileIfExists('vite.config.ts');
+      await addFileIfExists('index.html');
+      await addFileIfExists('server.ts');
+      await addFileIfExists('firebase-applet-config.json');
+      await addFileIfExists('firestore.rules');
+      await addFileIfExists('metadata.json');
 
-      // Scripts & Inno Setup installer
+      // GitHub Actions CI/CD workflow, scripts & Inno Setup installer
+      await addDirectoryRecursive('.github');
       await addDirectoryRecursive('scripts');
       await addDirectoryRecursive('installer');
 
-      // All real C# .NET 10 projects under src/PCControlUltimate.*
-      const srcEntries = await fs.readdir(path.resolve(__dirname, 'src'), { withFileTypes: true });
-      for (const entry of srcEntries) {
-        if (entry.isDirectory() && entry.name.startsWith('PCControlUltimate.')) {
-          await addDirectoryRecursive(path.join('src', entry.name));
-        }
-      }
+      // Complete src/ directory (all C# .NET 10 projects under src/PCControlUltimate.* AND React/TS frontend sources)
+      await addDirectoryRecursive('src');
 
       // Automated xUnit tests
       await addDirectoryRecursive('tests');
@@ -335,8 +339,8 @@ async function startServer() {
 
       const downloadName =
         mode === 'portable'
-          ? 'PCControlUltimate-Portatil-Builder-Windows.zip'
-          : 'PCControlUltimate-Instalador-EXE-Builder-Windows.zip';
+          ? 'PCControlUltimate-v2.5.0-Portatil-Workspace-Atualizado.zip'
+          : 'PCControlUltimate-v2.5.0-Completo-Workspace-Atualizado.zip';
 
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);

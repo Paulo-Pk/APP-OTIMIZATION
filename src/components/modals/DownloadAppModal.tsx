@@ -10,9 +10,13 @@ import {
   Sparkles,
   AlertCircle,
   ExternalLink,
+  GitBranch,
+  FileCode2,
 } from 'lucide-react';
 import {
+  downloadBlob,
   downloadWindowsPackage,
+  exportCompleteSolutionZip,
   fetchWindowsPackageManifest,
   PackageManifestInfo,
   WindowsPackageVariant,
@@ -29,12 +33,25 @@ function formatSizeMb(bytes?: number): string | null {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatReleaseDate(iso?: string): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
   isOpen,
   onClose,
   onNotify,
 }) => {
-  const [activeVariant, setActiveVariant] = useState<WindowsPackageVariant | null>(null);
+  const [activeVariant, setActiveVariant] = useState<WindowsPackageVariant | 'workspace' | null>(null);
   const [progress, setProgress] = useState<number>(0);
   const [installerManifest, setInstallerManifest] = useState<PackageManifestInfo | null>(null);
   const [portableManifest, setPortableManifest] = useState<PackageManifestInfo | null>(null);
@@ -72,6 +89,9 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
   const releasesUrl =
     installerManifest?.githubReleasesUrl ||
     'https://github.com/Paulo-Pk/APP-OTIMIZATION/releases';
+  const latestReleaseDate = formatReleaseDate(
+    installerManifest?.publishedAt || portableManifest?.publishedAt
+  );
 
   const handleDownload = async (variant: WindowsPackageVariant) => {
     if (activeVariant !== null) return;
@@ -106,6 +126,39 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
     }
   };
 
+  const handleDownloadLiveWorkspace = async () => {
+    if (activeVariant !== null) return;
+    setActiveVariant('workspace');
+    setProgress(25);
+    setStatusMessage(null);
+
+    try {
+      const blob = await exportCompleteSolutionZip('portable');
+      setProgress(100);
+      const filename = 'PCControlUltimate-v2.5.0-Completo-Workspace-Atualizado.zip';
+      downloadBlob(blob, filename);
+      const msg =
+        'Pacote completo desta sessão (com todas as correções atuais de C# .NET 10, interface React já compilada em dist/ e scripts 1-clique) baixado diretamente do workspace!';
+      setStatusMessage({ type: 'success', text: msg });
+      onNotify?.({
+        type: 'success',
+        title: 'Pacote atualizado desta sessão baixado',
+        message: msg,
+      });
+    } catch (err: any) {
+      const errorText =
+        err?.message || 'Não foi possível gerar o pacote atualizado do workspace.';
+      setStatusMessage({ type: 'error', text: errorText });
+      onNotify?.({
+        type: 'error',
+        title: 'Erro ao empacotar workspace',
+        message: errorText,
+      });
+    } finally {
+      setActiveVariant(null);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in">
       <div className="w-full max-w-2xl rounded-2xl bg-[#0d1018] border border-purple-500/30 shadow-2xl shadow-purple-950/50 overflow-hidden">
@@ -120,7 +173,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 Baixar PC Control Ultimate v2.5.0
               </h2>
               <p className="text-xs text-slate-400">
-                Escolha entre o Instalador Padrão do Windows (.EXE) ou a Versão Portátil sem instalação
+                Escolha entre o pacote atualizado desta sessão ou os binários compilados no GitHub Releases
               </p>
             </div>
           </div>
@@ -131,6 +184,35 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Live Session Workspace Sync Banner */}
+        <div className="mx-6 mt-5 rounded-xl bg-gradient-to-r from-purple-950/60 via-[#151829] to-indigo-950/50 border border-purple-500/40 p-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <GitBranch className="w-4 h-4 text-purple-300 shrink-0" />
+                <span className="text-xs font-black text-white uppercase tracking-wider">
+                  Atualizações desta sessão (Workspace → GitHub)
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                O AI Studio não faz <code className="text-purple-200 font-mono">git push</code> automático para o seu GitHub. Para enviar os commits atuais para <span className="text-white font-semibold">Paulo-Pk/APP-OTIMIZATION</span> (e disparar o GitHub Actions), clique no <span className="text-purple-200 font-semibold">ícone do GitHub na barra superior do AI Studio</span> — ou baixe o pacote completo já atualizado agora mesmo:
+              </p>
+            </div>
+            <button
+              onClick={handleDownloadLiveWorkspace}
+              disabled={activeVariant !== null}
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-white text-xs font-bold shadow-md shadow-purple-700/30 transition-all cursor-pointer border border-purple-300/40"
+            >
+              <FileCode2 className={`w-4 h-4 ${activeVariant === 'workspace' ? 'animate-bounce' : ''}`} />
+              <span>
+                {activeVariant === 'workspace'
+                  ? 'Empacotando...'
+                  : 'Baixar Pacote Atualizado Agora (.ZIP)'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Two Edition Cards */}
@@ -150,7 +232,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                   }`}
                 >
                   {installerReady
-                    ? `Pronto (.EXE${formatSizeMb(installerManifest?.totalBytes) ? ` · ${formatSizeMb(installerManifest?.totalBytes)}` : ''})`
+                    ? `Release (.EXE${formatSizeMb(installerManifest?.totalBytes) ? ` · ${formatSizeMb(installerManifest?.totalBytes)}` : ''})`
                     : 'Recomendado'}
                 </span>
               </div>
@@ -188,7 +270,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 {activeVariant === 'installer'
                   ? `Baixando ${progress}%...`
                   : installerReady
-                  ? 'Baixar Setup (.EXE Direto)'
+                  ? 'Baixar Setup (.EXE do Release)'
                   : 'Baixar Instalador (.EXE)'}
               </span>
             </button>
@@ -203,7 +285,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 </div>
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   {portableReady
-                    ? `Pronto (.ZIP${formatSizeMb(portableManifest?.totalBytes) ? ` · ${formatSizeMb(portableManifest?.totalBytes)}` : ''})`
+                    ? `Release (.ZIP${formatSizeMb(portableManifest?.totalBytes) ? ` · ${formatSizeMb(portableManifest?.totalBytes)}` : ''})`
                     : 'Sem Instalação'}
                 </span>
               </div>
@@ -241,7 +323,7 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
                 {activeVariant === 'portable'
                   ? `Baixando ${progress}%...`
                   : portableReady
-                  ? 'Baixar Portátil (.ZIP Direto)'
+                  ? 'Baixar Portátil (.ZIP do Release)'
                   : 'Baixar Versão Portátil'}
               </span>
             </button>
@@ -275,8 +357,10 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
             <div>
               {installerReady || portableReady ? (
                 <>
-                  <span className="text-emerald-300 font-semibold">Binários compilados no Windows detectados!</span>{' '}
-                  Os botões acima baixam diretamente o <span className="font-mono text-slate-200">.EXE</span> oficial e o <span className="font-mono text-slate-200">.ZIP</span> portátil sem precisar de <span className="font-mono text-slate-200">.bat</span>.
+                  <span className="text-emerald-300 font-semibold">
+                    Último Release no GitHub{latestReleaseDate ? ` (${latestReleaseDate})` : ''}:
+                  </span>{' '}
+                  Para que o GitHub Actions recompile o <span className="font-mono text-slate-200">.EXE</span> e o <span className="font-mono text-slate-200">.ZIP</span> com as correções desta sessão, sincronize pelo ícone do GitHub no topo do AI Studio ou use o botão <span className="text-purple-300 font-semibold">Baixar Pacote Atualizado Agora</span>.
                 </>
               ) : (
                 <>
@@ -300,3 +384,4 @@ export const DownloadAppModal: React.FC<DownloadAppModalProps> = ({
     </div>
   );
 };
+
