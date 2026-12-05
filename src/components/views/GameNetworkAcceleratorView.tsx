@@ -68,6 +68,9 @@ interface TcpStatusItem {
   networkThrottlingDisabled: boolean;
   tcpNoDelayActive: boolean;
   activeInterfaceName: string;
+  qosZeroReserveActive?: boolean;
+  mmcssGamingPriorityActive?: boolean;
+  wifiScanSuppressionActive?: boolean;
 }
 
 const KNOWN_GAME_CATALOG: { id: string; name: string; keywords: string[] }[] = [
@@ -243,6 +246,21 @@ export const GameNetworkAcceleratorView: React.FC<GameNetworkAcceleratorViewProp
     const res = await nativeBridge.applyGamingTcpOptimization(enable);
     setActionFeedback({ ok: res.success, text: res.message });
     setIsApplyingTcp(false);
+    if (res.success) {
+      await runDnsBenchmark();
+    }
+  };
+
+  const [activeTweakLoading, setActiveTweakLoading] = useState<string | null>(null);
+  const handleApplyLatencyTweak = async (
+    tweakKey: 'qos-zero-reserve' | 'mmcss-gaming-priority' | 'wifi-anti-lag' | 'flush-network-stack',
+    enable: boolean
+  ) => {
+    setActiveTweakLoading(tweakKey);
+    setActionFeedback(null);
+    const res = await nativeBridge.applyNetworkLatencyTweak(tweakKey, enable);
+    setActionFeedback({ ok: res.success, text: res.message });
+    setActiveTweakLoading(null);
     if (res.success) {
       await runDnsBenchmark();
     }
@@ -432,7 +450,7 @@ export const GameNetworkAcceleratorView: React.FC<GameNetworkAcceleratorViewProp
               </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Remove o atraso artificial de pacotes do Windows (<span className="font-mono text-slate-300">TCPNoDelay</span>, <span className="font-mono text-slate-300">TcpAckFrequency</span> e <span className="font-mono text-slate-300">NetworkThrottlingIndex</span>) e limpa o cache DNS local.
+              Remove o atraso artificial de pacotes do Windows (<span className="font-mono text-slate-300">TCPNoDelay</span>, <span className="font-mono text-slate-300">TcpAckFrequency</span>, <span className="font-mono text-slate-300">TcpDelAckTicks</span> e <span className="font-mono text-slate-300">NetworkThrottlingIndex</span>) e limpa o cache DNS local.
             </p>
           </div>
 
@@ -462,6 +480,156 @@ export const GameNetworkAcceleratorView: React.FC<GameNetworkAcceleratorViewProp
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Additional Low-Latency Response Controls */}
+      <div className="rounded-xl bg-[#0e111a] border border-slate-800/90 overflow-hidden">
+        <div className="p-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Zap className="w-4 h-4 text-emerald-400" />
+              Controles Avançados de Tempo de Resposta (Reversíveis)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Reduzem atrasos de fila de pacotes, escalonamento de CPU/GPU para jogos e picos de latência em conexões Wi-Fi.
+            </p>
+          </div>
+
+          <button
+            onClick={() => void handleApplyLatencyTweak('flush-network-stack', true)}
+            disabled={activeTweakLoading !== null || !agentConnected}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${activeTweakLoading === 'flush-network-stack' ? 'animate-spin' : ''}`} />
+            <span>
+              {activeTweakLoading === 'flush-network-stack'
+                ? 'Recalibrando...'
+                : 'Limpar Fila ARP/DNS e Recalibrar TCP'}
+            </span>
+          </button>
+        </div>
+
+        <div className="divide-y divide-slate-800/70">
+          {/* Control 1: QoS Packet Scheduler Zero Reserve */}
+          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 max-w-2xl">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Desbloqueio de Reserva de Banda QoS (NonBestEffortLimit = 0%)
+                </span>
+                <span
+                  className={`text-[11px] font-mono ${
+                    tcpStatus?.qosZeroReserveActive ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                >
+                  · {tcpStatus?.qosZeroReserveActive ? 'Ativo' : 'Padrão (20%)'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Libera 100% da fila do agendador de pacotes QoS do Windows para o tráfego do jogo em tempo real.
+              </p>
+            </div>
+            <button
+              onClick={() =>
+                void handleApplyLatencyTweak('qos-zero-reserve', !tcpStatus?.qosZeroReserveActive)
+              }
+              disabled={activeTweakLoading !== null || !agentConnected}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors ${
+                tcpStatus?.qosZeroReserveActive
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              }`}
+            >
+              {activeTweakLoading === 'qos-zero-reserve'
+                ? 'Aplicando...'
+                : tcpStatus?.qosZeroReserveActive
+                ? 'Restaurar'
+                : 'Ativar'}
+            </button>
+          </div>
+
+          {/* Control 2: MMCSS Gaming CPU/GPU Priority */}
+          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 max-w-2xl">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Prioridade Máxima no Agendador MMCSS de Jogos (GPU Priority 8 / SFIO High)
+                </span>
+                <span
+                  className={`text-[11px] font-mono ${
+                    tcpStatus?.mmcssGamingPriorityActive ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                >
+                  · {tcpStatus?.mmcssGamingPriorityActive ? 'Ativo' : 'Padrão'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Prioriza as threads de rede e renderização do jogo ativo sobre tarefas de segundo plano do Windows, reduzindo input lag e atrasos de pacote.
+              </p>
+            </div>
+            <button
+              onClick={() =>
+                void handleApplyLatencyTweak(
+                  'mmcss-gaming-priority',
+                  !tcpStatus?.mmcssGamingPriorityActive
+                )
+              }
+              disabled={activeTweakLoading !== null || !agentConnected}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors ${
+                tcpStatus?.mmcssGamingPriorityActive
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              }`}
+            >
+              {activeTweakLoading === 'mmcss-gaming-priority'
+                ? 'Aplicando...'
+                : tcpStatus?.mmcssGamingPriorityActive
+                ? 'Restaurar'
+                : 'Ativar'}
+            </button>
+          </div>
+
+          {/* Control 3: Wi-Fi Anti-Lag Scan Suppression */}
+          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 max-w-2xl">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Anti-Lag Wi-Fi (Suspender Varredura de Redes durante o Jogo)
+                </span>
+                <span
+                  className={`text-[11px] font-mono ${
+                    tcpStatus?.wifiScanSuppressionActive ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                >
+                  · {tcpStatus?.wifiScanSuppressionActive ? 'Ativo' : 'Padrão'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Impede que o Windows escaneie outras redes Wi-Fi a cada 60 segundos — elimina os travamentos bruscos de 100 ms+ quem joga no Wi-Fi. (Restaure quando quiser trocar de rede Wi-Fi).
+              </p>
+            </div>
+            <button
+              onClick={() =>
+                void handleApplyLatencyTweak(
+                  'wifi-anti-lag',
+                  !tcpStatus?.wifiScanSuppressionActive
+                )
+              }
+              disabled={activeTweakLoading !== null || !agentConnected}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors ${
+                tcpStatus?.wifiScanSuppressionActive
+                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              }`}
+            >
+              {activeTweakLoading === 'wifi-anti-lag'
+                ? 'Aplicando...'
+                : tcpStatus?.wifiScanSuppressionActive
+                ? 'Restaurar'
+                : 'Ativar'}
+            </button>
           </div>
         </div>
       </div>

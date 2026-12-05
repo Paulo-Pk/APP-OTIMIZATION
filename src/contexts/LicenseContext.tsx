@@ -187,6 +187,20 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return userLicense.expiresAtMs > Math.max(Date.now(), clockTickMs);
   }, [isAdmin, userLicense, clockTickMs]);
 
+  const wasProRef = React.useRef<boolean>(false);
+  useEffect(() => {
+    if (wasProRef.current && !isPro && !isAdmin) {
+      // Automatically revert PRO network DNS/TCP optimizations when license expires or is revoked
+      void import('../services/nativeBridge').then(({ nativeBridge }) => {
+        if (nativeBridge.getStatus().isConnected) {
+          void nativeBridge.applyWindowsDns({ mode: 'dhcp' });
+          void nativeBridge.applyGamingTcpOptimization(false);
+        }
+      });
+    }
+    wasProRef.current = isPro;
+  }, [isPro, isAdmin]);
+
   const planLabel = useMemo(() => {
     if (isAdmin) return 'PRO (Admin)';
     if (!isPro || !userLicense) return 'Gratuito';
@@ -361,8 +375,16 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const normalized = normalizeLicenseCode(code);
       const keyPath = `licenseKeys/${normalized}`;
       try {
-        await updateDoc(doc(db, 'licenseKeys', normalized), {
-          status: 'revoked',
+        await runTransaction(db, async (tx) => {
+          const keyRef = doc(db, 'licenseKeys', normalized);
+          const snap = await tx.get(keyRef);
+          if (!snap.exists()) return;
+          const data = snap.data();
+          const redeemedUid = String(data.redeemedByUid || '');
+          tx.update(keyRef, { status: 'revoked' });
+          if (redeemedUid) {
+            tx.delete(doc(db, 'userLicenses', redeemedUid));
+          }
         });
         return { success: true };
       } catch (error: any) {

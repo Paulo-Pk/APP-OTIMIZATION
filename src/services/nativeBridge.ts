@@ -806,6 +806,9 @@ class NativeBridgeService {
       networkThrottlingDisabled: boolean;
       tcpNoDelayActive: boolean;
       activeInterfaceName: string;
+      qosZeroReserveActive: boolean;
+      mmcssGamingPriorityActive: boolean;
+      wifiScanSuppressionActive: boolean;
     } | null;
     testedDomains: string[];
   } | null> {
@@ -862,6 +865,9 @@ class NativeBridgeService {
               networkThrottlingDisabled: Boolean(read(rawTcp, 'networkThrottlingDisabled')),
               tcpNoDelayActive: Boolean(read(rawTcp, 'tcpNoDelayActive')),
               activeInterfaceName: String(read(rawTcp, 'activeInterfaceName') || ''),
+              qosZeroReserveActive: Boolean(read(rawTcp, 'qosZeroReserveActive')),
+              mmcssGamingPriorityActive: Boolean(read(rawTcp, 'mmcssGamingPriorityActive')),
+              wifiScanSuppressionActive: Boolean(read(rawTcp, 'wifiScanSuppressionActive')),
             }
           : null,
         testedDomains: Array.isArray(rawDomains) ? rawDomains.map(String) : [],
@@ -942,6 +948,33 @@ class NativeBridgeService {
       return {
         success: res.ok && Boolean(data.success ?? data.Success),
         message: String(data.message ?? data.Message ?? (res.ok ? 'Perfil TCP atualizado.' : `Erro HTTP ${res.status}`)),
+        requiresAdmin: Boolean(data.requiresAdmin ?? data.RequiresAdmin),
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Falha de comunicação com o agente Windows.' };
+    }
+  }
+
+  public async applyNetworkLatencyTweak(
+    tweakKey: 'qos-zero-reserve' | 'mmcss-gaming-priority' | 'wifi-anti-lag' | 'flush-network-stack',
+    enable: boolean
+  ): Promise<{ success: boolean; message: string; requiresAdmin?: boolean }> {
+    if (!this.agentStatus.isConnected) {
+      return {
+        success: false,
+        message: 'Execute o aplicativo Windows (PC Control Ultimate) para aplicar este ajuste de tempo de resposta.',
+      };
+    }
+    try {
+      const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/network/apply-latency-tweak`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({ tweakKey, enable }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return {
+        success: res.ok && Boolean(data.success ?? data.Success),
+        message: String(data.message ?? data.Message ?? (res.ok ? 'Ajuste de resposta aplicado.' : `Erro HTTP ${res.status}`)),
         requiresAdmin: Boolean(data.requiresAdmin ?? data.RequiresAdmin),
       };
     } catch (err: any) {

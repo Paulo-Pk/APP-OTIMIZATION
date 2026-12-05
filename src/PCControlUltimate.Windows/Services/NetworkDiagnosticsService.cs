@@ -914,7 +914,10 @@ public class NetworkDiagnosticsService
         bool IsApplied,
         bool NetworkThrottlingDisabled,
         bool TcpNoDelayActive,
-        string ActiveInterfaceName
+        string ActiveInterfaceName,
+        bool QosZeroReserveActive = false,
+        bool MmcssGamingPriorityActive = false,
+        bool WifiScanSuppressionActive = false
     );
 
     public record DnsAndRouteBenchmarkReport(
@@ -1130,6 +1133,9 @@ public class NetworkDiagnosticsService
 
         bool throttlingDisabled = false;
         bool tcpNoDelay = false;
+        bool qosZeroReserve = false;
+        bool mmcssGamingPriority = false;
+        bool wifiScanSuppression = false;
         try
         {
             using var mmKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
@@ -1137,6 +1143,30 @@ public class NetworkDiagnosticsService
             if (mmKey?.GetValue("NetworkThrottlingIndex") is int nti && unchecked((uint)nti) == 0xFFFFFFFF)
             {
                 throttlingDisabled = true;
+            }
+
+            using var gamesKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", false);
+            if (gamesKey != null)
+            {
+                int gpuPrio = Convert.ToInt32(gamesKey.GetValue("GPU Priority") ?? 0);
+                int prio = Convert.ToInt32(gamesKey.GetValue("Priority") ?? 0);
+                string sfio = Convert.ToString(gamesKey.GetValue("SFIO Priority") ?? "") ?? "";
+                mmcssGamingPriority = gpuPrio == 8 && prio == 6 && string.Equals(sfio, "High", StringComparison.OrdinalIgnoreCase);
+            }
+
+            using var pschedKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Policies\Microsoft\Windows\Psched", false);
+            if (pschedKey != null && pschedKey.GetValue("NonBestEffortLimit") is int nbel && nbel == 0)
+            {
+                qosZeroReserve = true;
+            }
+
+            using var wlanKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\Wlansvc\Parameters", false);
+            if (wlanKey != null && Convert.ToInt32(wlanKey.GetValue("BackgroundScanDisabled") ?? 0) == 1)
+            {
+                wifiScanSuppression = true;
             }
 
             if (!string.IsNullOrWhiteSpace(activeAdapterGuid))
@@ -1157,7 +1187,10 @@ public class NetworkDiagnosticsService
             IsApplied: throttlingDisabled && tcpNoDelay,
             NetworkThrottlingDisabled: throttlingDisabled,
             TcpNoDelayActive: tcpNoDelay,
-            ActiveInterfaceName: activeInterfaceName
+            ActiveInterfaceName: activeInterfaceName,
+            QosZeroReserveActive: qosZeroReserve,
+            MmcssGamingPriorityActive: mmcssGamingPriority,
+            WifiScanSuppressionActive: wifiScanSuppression
         );
     }
 
@@ -1250,13 +1283,23 @@ public class NetworkDiagnosticsService
                     {
                         ifKey.SetValue("TcpAckFrequency", 1, Microsoft.Win32.RegistryValueKind.DWord);
                         ifKey.SetValue("TCPNoDelay", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                        ifKey.SetValue("TcpDelAckTicks", 0, Microsoft.Win32.RegistryValueKind.DWord);
                     }
                     else
                     {
                         ifKey.DeleteValue("TcpAckFrequency", false);
                         ifKey.DeleteValue("TCPNoDelay", false);
+                        ifKey.DeleteValue("TcpDelAckTicks", false);
                     }
                 }
+            }
+
+            if (!enable)
+            {
+                // When restoring standard TCP profile, also revert optional latency tweaks to factory defaults
+                await ApplyLatencyTweakAsync("qos-zero-reserve", false, ct);
+                await ApplyLatencyTweakAsync("mmcss-gaming-priority", false, ct);
+                await ApplyLatencyTweakAsync("wifi-anti-lag", false, ct);
             }
 
             await RunNetshOrIpconfigAsync("ipconfig", "/flushdns", ct);
@@ -1264,12 +1307,115 @@ public class NetworkDiagnosticsService
             return new NetworkOptimizationResult(
                 true,
                 enable
-                    ? $"Perfil TCP para jogos ativado (NetworkThrottlingIndex desativado, TcpAckFrequency=1 e TCPNoDelay=1 em \"{primary?.Name ?? "adaptador ativo"}\") + cache DNS limpo."
-                    : "Configurações TCP/IP restauradas para o padrão original do Windows e cache DNS limpo.");
+                    ? $"Perfil TCP para jogos ativado (NetworkThrottlingIndex desativado, TcpAckFrequency=1, TCPNoDelay=1 e TcpDelAckTicks=0 em \"{primary?.Name ?? "adaptador ativo"}\") + cache DNS limpo."
+                    : "Configurações TCP/IP e ajustes de latência restaurados para o padrão original do Windows.");
         }
         catch (Exception ex)
         {
             return new NetworkOptimizationResult(false, $"Falha ao atualizar ajustes TCP do Windows: {ex.Message}");
+        }
+    }
+
+    public async Task<NetworkOptimizationResult> ApplyLatencyTweakAsync(
+        string tweakKey,
+        bool enable,
+        CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows())
+            return new NetworkOptimizationResult(false, "Otimização nativa disponível apenas no Windows.");
+
+        if (!UacElevationBridge.IsRunningAsAdministrator())
+            return new NetworkOptimizationResult(false, "Execute o PC Control Ultimate como Administrador para aplicar este ajuste de resposta.", RequiresAdmin: true);
+
+        try
+        {
+            switch (tweakKey.Trim().ToLowerInvariant())
+            {
+                case "qos-zero-reserve":
+                {
+                    using var pschedKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
+                        @"SOFTWARE\Policies\Microsoft\Windows\Psched", true);
+                    if (enable)
+                    {
+                        pschedKey.SetValue("NonBestEffortLimit", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                        return new NetworkOptimizationResult(true, "Reserva de banda QoS zerada (NonBestEffortLimit=0): 100% da fila de pacotes liberada para o jogo.");
+                    }
+                    else
+                    {
+                        pschedKey.DeleteValue("NonBestEffortLimit", false);
+                        return new NetworkOptimizationResult(true, "Reserva QoS restaurada para o padrão do Windows.");
+                    }
+                }
+
+                case "mmcss-gaming-priority":
+                {
+                    using var gamesKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
+                        @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games", true);
+                    if (enable)
+                    {
+                        gamesKey.SetValue("GPU Priority", 8, Microsoft.Win32.RegistryValueKind.DWord);
+                        gamesKey.SetValue("Priority", 6, Microsoft.Win32.RegistryValueKind.DWord);
+                        gamesKey.SetValue("Scheduling Category", "High", Microsoft.Win32.RegistryValueKind.String);
+                        gamesKey.SetValue("SFIO Priority", "High", Microsoft.Win32.RegistryValueKind.String);
+                        return new NetworkOptimizationResult(true, "Agendador MMCSS de Jogos ativado (GPU Priority=8, CPU Priority=6, SFIO=High) para menor tempo de resposta de quadros e pacotes.");
+                    }
+                    else
+                    {
+                        gamesKey.SetValue("GPU Priority", 8, Microsoft.Win32.RegistryValueKind.DWord);
+                        gamesKey.SetValue("Priority", 2, Microsoft.Win32.RegistryValueKind.DWord);
+                        gamesKey.SetValue("Scheduling Category", "Medium", Microsoft.Win32.RegistryValueKind.String);
+                        gamesKey.SetValue("SFIO Priority", "Normal", Microsoft.Win32.RegistryValueKind.String);
+                        return new NetworkOptimizationResult(true, "Agendador MMCSS de Jogos restaurado para os valores padrão do Windows.");
+                    }
+                }
+
+                case "wifi-anti-lag":
+                {
+                    var adapters = await InspectActiveAdaptersAsync(ct);
+                    var wifiAdapter = adapters.FirstOrDefault(a => string.Equals(a.AdapterType, "Wi-Fi", StringComparison.OrdinalIgnoreCase));
+                    using (var wlanKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
+                        @"SYSTEM\CurrentControlSet\Services\Wlansvc\Parameters", true))
+                    {
+                        if (enable)
+                        {
+                            wlanKey.SetValue("BackgroundScanDisabled", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                        }
+                        else
+                        {
+                            wlanKey.DeleteValue("BackgroundScanDisabled", false);
+                        }
+                    }
+
+                    if (wifiAdapter != null)
+                    {
+                        string safeWifiName = wifiAdapter.Name.Replace("\"", "");
+                        string autoconfVal = enable ? "no" : "yes";
+                        await RunNetshOrIpconfigAsync("netsh", $"wlan set autoconfig enabled={autoconfVal} interface=\"{safeWifiName}\"", ct);
+                    }
+
+                    return new NetworkOptimizationResult(
+                        true,
+                        enable
+                            ? "Anti-Lag Wi-Fi ativado: varredura de redes em segundo plano suspensa para evitar picos de ping a cada 60 segundos."
+                            : "Varredura automática de redes Wi-Fi restaurada ao padrão (novas redes Wi-Fi voltam a aparecer normalmente).");
+                }
+
+                case "flush-network-stack":
+                {
+                    await RunNetshOrIpconfigAsync("ipconfig", "/flushdns", ct);
+                    await RunNetshOrIpconfigAsync("arp", "-d *", ct);
+                    await RunNetshOrIpconfigAsync("netsh", "int tcp set global autotuninglevel=normal", ct);
+                    await RunNetshOrIpconfigAsync("netsh", "int tcp set global ecncapability=disabled", ct);
+                    return new NetworkOptimizationResult(true, "Cache DNS limpo, tabela ARP renovada e janela de recepção TCP recalibrada (Auto-Tuning Normal / ECN Off).");
+                }
+
+                default:
+                    return new NetworkOptimizationResult(false, "Ajuste de latência desconhecido.");
+            }
+        }
+        catch (Exception ex)
+        {
+            return new NetworkOptimizationResult(false, $"Não foi possível aplicar o ajuste de resposta: {ex.Message}");
         }
     }
 

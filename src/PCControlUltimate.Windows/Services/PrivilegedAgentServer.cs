@@ -247,7 +247,7 @@ public class PrivilegedAgentServer : IDisposable
             "/api/software/install" or "/api/software/upgrade" or "/api/software/uninstall" => TimeSpan.FromMinutes(5),
             "/api/debloat/purge" or "/api/cleaner/purge-extended" or "/api/cleaner/delete-selected" or "/api/disk/analyze" or "/api/disk/duplicates" => TimeSpan.FromSeconds(120),
             "/api/debloat/scan" or "/api/cleaner/extended-scan" or "/api/cleaner/preview" or "/api/software/upgrades" or "/api/snapshot/create" or "/api/snapshot/restore" or "/api/diagnostics/repair" or "/api/ai/diagnose" => TimeSpan.FromSeconds(60),
-            "/api/drivers" or "/api/drivers/check-updates" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/network/dns-benchmark" or "/api/network/apply-dns" or "/api/network/apply-tcp-gaming" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
+            "/api/drivers" or "/api/drivers/check-updates" or "/api/games/discover" or "/api/network/throughput" or "/api/network/diagnostics" or "/api/network/game-targets" or "/api/network/dns-benchmark" or "/api/network/apply-dns" or "/api/network/apply-tcp-gaming" or "/api/network/apply-latency-tweak" or "/api/software/installed" or "/api/security/posture" or "/api/disk/smart" => TimeSpan.FromSeconds(45),
             "/api/tweaks/inspect" or "/api/diagnostics/system-doctor" or "/api/processes/monitor" or "/api/startup/list" or "/api/privacy/inspect" or "/api/peripherals/devices" => TimeSpan.FromSeconds(30),
             _ => TimeSpan.FromSeconds(15)
         };
@@ -1871,6 +1871,16 @@ public class PrivilegedAgentServer : IDisposable
                         var tcpResult = await _networkDiagnostics.ApplyGamingTcpProfileAsync(enable, cancellationToken);
                         WriteAuditLog("NETWORK_TCP_GAMING", $"{(tcpResult.Success ? "OK" : "FAIL")} enable={enable}: {tcpResult.Message}");
                         await SendJsonAsync(res, tcpResult, tcpResult.Success ? 200 : (tcpResult.RequiresAdmin ? 403 : 400));
+                        return;
+                    }
+
+                    if (path == "/api/network/apply-latency-tweak")
+                    {
+                        string tweakKey = doc.RootElement.TryGetProperty("tweakKey", out var tkEl) ? (tkEl.GetString() ?? "") : "";
+                        bool enable = doc.RootElement.TryGetProperty("enable", out var enEl) && enEl.ValueKind == JsonValueKind.True;
+                        var latResult = await _networkDiagnostics.ApplyLatencyTweakAsync(tweakKey, enable, cancellationToken);
+                        WriteAuditLog("NETWORK_LATENCY_TWEAK", $"{(latResult.Success ? "OK" : "FAIL")} key={tweakKey} enable={enable}: {latResult.Message}");
+                        await SendJsonAsync(res, latResult, latResult.Success ? 200 : (latResult.RequiresAdmin ? 403 : 400));
                         return;
                     }
 
