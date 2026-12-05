@@ -347,22 +347,37 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [isAuthReady, firebaseUser]);
 
-  const AUTHORIZED_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
-  const FALLBACK_DEV_BRIDGE_BASE = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+  const PUBLIC_SHARED_BRIDGE_BASE = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+  const DEV_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
 
-  const normalizeBridgeLaunchUrl = (rawUrl?: string | null): string => {
+  const resolveActiveCloudBridgeBase = async (): Promise<string> => {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 2500);
+      const res = await fetch(
+        `${PUBLIC_SHARED_BRIDGE_BASE}/api/auth/desktop-session/poll?state=ping`,
+        { signal: controller.signal }
+      );
+      window.clearTimeout(timer);
+      if (res.ok) {
+        return PUBLIC_SHARED_BRIDGE_BASE;
+      }
+    } catch {
+      // ais-pre not published yet; use ais-dev
+    }
+    return DEV_BRIDGE_BASE;
+  };
+
+  const normalizeBridgeLaunchUrl = (rawUrl: string | null | undefined, chosenBase: string): string => {
     if (!rawUrl) {
-      return `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=web_relay&port=52194`;
+      return `${chosenBase}/?desktop_auth=1&state=web_relay&port=52194`;
     }
     try {
       const parsed = new URL(rawUrl);
-      // Keep http://localhost:<port> intact! Firebase Auth natively authorizes "localhost" on every PC.
-      if (parsed.hostname === 'localhost') {
-        return rawUrl;
-      }
-      if (parsed.hostname === '127.0.0.1') {
-        parsed.hostname = 'localhost';
-        return parsed.toString();
+      if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        const stateParam = parsed.searchParams.get('state') || 'web_relay';
+        const portParam = parsed.searchParams.get('port') || '52194';
+        return `${chosenBase}/?desktop_auth=1&state=${encodeURIComponent(stateParam)}&port=${encodeURIComponent(portParam)}`;
       }
       return rawUrl;
     } catch {
@@ -439,7 +454,7 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     idToken?: string | null;
     accessToken?: string | null;
   }> => {
-    const origins = [AUTHORIZED_BRIDGE_BASE, FALLBACK_DEV_BRIDGE_BASE];
+    const origins = [PUBLIC_SHARED_BRIDGE_BASE, DEV_BRIDGE_BASE];
     for (const origin of origins) {
       try {
         const res = await fetch(
@@ -463,8 +478,8 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const runDesktopLoopbackFlow = async (): Promise<boolean> => {
     setIsProfileModalOpen(true);
-    // Pass undefined so the Windows agent uses its local http://localhost:<port> zero-admin TcpListener bridge!
-    const startRes = await nativeBridge.startDesktopGoogleAuth();
+    const chosenBridgeBase = await resolveActiveCloudBridgeBase();
+    const startRes = await nativeBridge.startDesktopGoogleAuth(chosenBridgeBase);
 
     const activeState =
       startRes.success && startRes.state
@@ -473,8 +488,8 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const safeLaunchUrl =
       startRes.success && startRes.launchUrl
-        ? normalizeBridgeLaunchUrl(startRes.launchUrl)
-        : `${AUTHORIZED_BRIDGE_BASE}/?desktop_auth=1&state=${encodeURIComponent(activeState)}&port=52194`;
+        ? normalizeBridgeLaunchUrl(startRes.launchUrl, chosenBridgeBase)
+        : `${chosenBridgeBase}/?desktop_auth=1&state=${encodeURIComponent(activeState)}&port=52194`;
 
     setDesktopAuthLaunchUrl(safeLaunchUrl);
 

@@ -26,17 +26,40 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
 
   const safePort = Number.isInteger(agentPort) && agentPort >= 1024 && agentPort <= 65535 ? agentPort : 52194;
 
-  // Firebase Auth natively authorizes "localhost" (without needing any cloud URL),
-  // whereas "127.0.0.1" is rejected by Firebase Auth. If opened via 127.0.0.1, switch to localhost on the same port.
-  useEffect(() => {
+  // Firebase Auth on AI Studio's managed project only authorizes the Cloud Run domains (ais-pre and ais-dev),
+  // not localhost/127.0.0.1. Probe ais-pre first (public for all users once shared in AI Studio);
+  // if ais-pre returns 404 (not published yet), fall back to ais-dev so the owner never gets 404 or unauthorized-domain.
+  const redirectFromUntrustedOrigin = async () => {
     if (typeof window === 'undefined') return;
     const host = window.location.hostname.toLowerCase();
-    if (host === '127.0.0.1') {
-      const portPart = window.location.port ? `:${window.location.port}` : `:${safePort}`;
-      const targetUrl = `http://localhost${portPart}/${window.location.search}`;
-      setMessage('Redirecionando para http://localhost autorizado pelo Firebase Auth...');
-      window.location.replace(targetUrl);
+    const isAuthorizedCloudHost =
+      host.endsWith('.run.app') || host.endsWith('.firebaseapp.com') || host.endsWith('.web.app');
+    if (isAuthorizedCloudHost) return;
+
+    setMessage('Conectando ao domínio autorizado pelo Firebase Auth...');
+    const targetQuery = `?desktop_auth=1&state=${encodeURIComponent(stateToken)}&port=${safePort}`;
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 2500);
+      const res = await fetch(
+        `${AUTHORIZED_BRIDGE_ORIGIN}/api/auth/desktop-session/poll?state=ping`,
+        { signal: controller.signal }
+      );
+      window.clearTimeout(timeoutId);
+      if (res.ok) {
+        window.location.replace(`${AUTHORIZED_BRIDGE_ORIGIN}/${targetQuery}`);
+        return;
+      }
+    } catch {
+      // ais-pre is not published yet or unreachable; fall back to ais-dev
     }
+
+    window.location.replace(`${FALLBACK_DEV_ORIGIN}/${targetQuery}`);
+  };
+
+  useEffect(() => {
+    void redirectFromUntrustedOrigin();
   }, [stateToken, safePort]);
 
   const handleAuthenticate = async () => {
@@ -184,13 +207,9 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
       }
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
-        const host = window.location.hostname.toLowerCase();
-        if (host === '127.0.0.1') {
-          const portPart = window.location.port ? `:${window.location.port}` : `:${safePort}`;
-          window.location.replace(`http://localhost${portPart}/${window.location.search}`);
-          return;
-        }
+      if (code === 'auth/unauthorized-domain') {
+        void redirectFromUntrustedOrigin();
+        return;
       }
 
       setStatus('error');
