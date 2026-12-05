@@ -1542,13 +1542,11 @@ class NativeBridgeService {
         return { success: false, error: 'AGENT_DISCONNECTED' };
       }
     }
-    const preferredBaseUrl =
-      authBaseUrl || 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
     try {
       const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/auth/google/start`, {
         method: 'POST',
         headers: this.getAuthHeaders(),
-        body: JSON.stringify({ authBaseUrl: preferredBaseUrl }),
+        body: JSON.stringify(authBaseUrl ? { authBaseUrl } : {}),
       });
       const data = await res.json().catch(() => ({}));
       return {

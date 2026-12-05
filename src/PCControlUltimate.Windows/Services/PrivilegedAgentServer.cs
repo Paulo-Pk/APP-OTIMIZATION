@@ -68,7 +68,8 @@ public class PrivilegedAgentServer : IDisposable
     {
         Timeout = TimeSpan.FromSeconds(45)
     };
-    private const string CloudAiDiagnoseEndpoint = "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/api/ai/diagnose";
+    private const string CloudAiDiagnoseEndpoint = "https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/api/ai/diagnose";
+    private const string CloudAiDiagnoseFallbackEndpoint = "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/api/ai/diagnose";
 
     public const int DefaultPort = 52194;
     public const int MaxRequestBodyBytes = 512 * 1024; // 512 KB max payload
@@ -103,7 +104,7 @@ public class PrivilegedAgentServer : IDisposable
         "https://canvas-dynamo-pg33w.web.app"
     };
 
-    private const string DefaultDesktopAuthBridgeBaseUrl = "https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app";
+    private const string DefaultDesktopAuthBridgeBaseUrl = "http://localhost:52194";
 
     private static readonly string[] AllowedOAuthCallbackOrigins = new[]
     {

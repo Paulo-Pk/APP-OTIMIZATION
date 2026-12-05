@@ -347,8 +347,8 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [isAuthReady, firebaseUser]);
 
-  const AUTHORIZED_BRIDGE_BASE = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
-  const FALLBACK_DEV_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+  const AUTHORIZED_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+  const FALLBACK_DEV_BRIDGE_BASE = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
 
   const normalizeBridgeLaunchUrl = (rawUrl?: string | null): string => {
     if (!rawUrl) {
@@ -356,13 +356,13 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     try {
       const parsed = new URL(rawUrl);
-      if (
-        parsed.hostname === 'localhost' ||
-        parsed.hostname === '127.0.0.1' ||
-        parsed.hostname.startsWith('ais-dev-') ||
-        parsed.hostname.startsWith('ais-pre-')
-      ) {
-        return `${AUTHORIZED_BRIDGE_BASE}/${parsed.search}`;
+      // Keep http://localhost:<port> intact! Firebase Auth natively authorizes "localhost" on every PC.
+      if (parsed.hostname === 'localhost') {
+        return rawUrl;
+      }
+      if (parsed.hostname === '127.0.0.1') {
+        parsed.hostname = 'localhost';
+        return parsed.toString();
       }
       return rawUrl;
     } catch {
@@ -463,7 +463,8 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const runDesktopLoopbackFlow = async (): Promise<boolean> => {
     setIsProfileModalOpen(true);
-    const startRes = await nativeBridge.startDesktopGoogleAuth(AUTHORIZED_BRIDGE_BASE);
+    // Pass undefined so the Windows agent uses its local http://localhost:<port> zero-admin TcpListener bridge!
+    const startRes = await nativeBridge.startDesktopGoogleAuth();
 
     const activeState =
       startRes.success && startRes.state

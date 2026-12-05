@@ -26,13 +26,15 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
 
   const safePort = Number.isInteger(agentPort) && agentPort >= 1024 && agentPort <= 65535 ? agentPort : 52194;
 
-  // If an older local agent opened http://localhost:<port>, redirect automatically to the Firebase-authorized HTTPS bridge
+  // Firebase Auth natively authorizes "localhost" (without needing any cloud URL),
+  // whereas "127.0.0.1" is rejected by Firebase Auth. If opened via 127.0.0.1, switch to localhost on the same port.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const host = window.location.hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1') {
-      const targetUrl = `${AUTHORIZED_BRIDGE_ORIGIN}/?desktop_auth=1&state=${encodeURIComponent(stateToken)}&port=${safePort}`;
-      setMessage('Redirecionando para o domínio seguro autorizado do Firebase Auth...');
+    if (host === '127.0.0.1') {
+      const portPart = window.location.port ? `:${window.location.port}` : `:${safePort}`;
+      const targetUrl = `http://localhost${portPart}/${window.location.search}`;
+      setMessage('Redirecionando para http://localhost autorizado pelo Firebase Auth...');
       window.location.replace(targetUrl);
     }
   }, [stateToken, safePort]);
@@ -184,10 +186,9 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
       const code = err?.code || '';
       if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
         const host = window.location.hostname.toLowerCase();
-        if (host !== 'ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app') {
-          window.location.replace(
-            `${AUTHORIZED_BRIDGE_ORIGIN}/?desktop_auth=1&state=${encodeURIComponent(stateToken)}&port=${safePort}`
-          );
+        if (host === '127.0.0.1') {
+          const portPart = window.location.port ? `:${window.location.port}` : `:${safePort}`;
+          window.location.replace(`http://localhost${portPart}/${window.location.search}`);
           return;
         }
       }
