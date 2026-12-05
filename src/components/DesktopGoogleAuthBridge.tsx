@@ -3,7 +3,8 @@ import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { ShieldCheck, CheckCircle2, AlertCircle, Cpu, Copy, ExternalLink } from 'lucide-react';
 import { auth, googleProvider } from '../services/firebase';
 
-const AUTHORIZED_BRIDGE_ORIGIN = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+const AUTHORIZED_BRIDGE_ORIGIN = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+const FALLBACK_DEV_ORIGIN = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
 
 interface DesktopGoogleAuthBridgeProps {
   stateToken: string;
@@ -42,6 +43,7 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
     setCopiedCode(false);
 
     try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, googleProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const idToken = credential?.idToken || null;
@@ -121,6 +123,7 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
         new Set([
           '/api/auth/desktop-session/complete',
           `${AUTHORIZED_BRIDGE_ORIGIN}/api/auth/desktop-session/complete`,
+          `${FALLBACK_DEV_ORIGIN}/api/auth/desktop-session/complete`,
         ])
       );
       for (const relayUrl of cloudRelayCandidates) {
@@ -181,7 +184,7 @@ export const DesktopGoogleAuthBridge: React.FC<DesktopGoogleAuthBridgeProps> = (
       const code = err?.code || '';
       if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
         const host = window.location.hostname.toLowerCase();
-        if (host !== 'ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app') {
+        if (host !== 'ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app') {
           window.location.replace(
             `${AUTHORIZED_BRIDGE_ORIGIN}/?desktop_auth=1&state=${encodeURIComponent(stateToken)}&port=${safePort}`
           );

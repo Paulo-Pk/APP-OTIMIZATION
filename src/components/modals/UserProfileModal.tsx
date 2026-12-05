@@ -168,14 +168,27 @@ export const UserProfileModal: React.FC = () => {
             </div>
 
             {profile.isGoogleAuthenticated ? (
-              <button
-                type="button"
-                onClick={signOutGoogle}
-                className="px-3 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-200 font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Desconectar</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await signOutGoogle();
+                    await handleGoogleLogin();
+                  }}
+                  disabled={isSigningIn}
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs cursor-pointer disabled:opacity-50"
+                >
+                  Trocar Conta
+                </button>
+                <button
+                  type="button"
+                  onClick={signOutGoogle}
+                  className="px-3 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Desconectar</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -220,7 +233,7 @@ export const UserProfileModal: React.FC = () => {
                 <a
                   href={
                     desktopAuthLaunchUrl ||
-                    'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/?desktop_auth=1&state=web_relay&port=52194'
+                    'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/?desktop_auth=1&state=web_relay&port=52194'
                   }
                   target="_blank"
                   rel="noopener noreferrer"
@@ -233,7 +246,7 @@ export const UserProfileModal: React.FC = () => {
                   onClick={() => {
                     const urlToCopy =
                       desktopAuthLaunchUrl ||
-                      'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/?desktop_auth=1&state=web_relay&port=52194';
+                      'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app/?desktop_auth=1&state=web_relay&port=52194';
                     void navigator.clipboard?.writeText(urlToCopy);
                     setSaveMessage('Link de login copiado! Cole no Chrome ou Edge para autenticar.');
                   }}

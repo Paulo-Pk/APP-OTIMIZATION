@@ -347,7 +347,8 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     };
   }, [isAuthReady, firebaseUser]);
 
-  const AUTHORIZED_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+  const AUTHORIZED_BRIDGE_BASE = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+  const FALLBACK_DEV_BRIDGE_BASE = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
 
   const normalizeBridgeLaunchUrl = (rawUrl?: string | null): string => {
     if (!rawUrl) {
@@ -358,6 +359,7 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (
         parsed.hostname === 'localhost' ||
         parsed.hostname === '127.0.0.1' ||
+        parsed.hostname.startsWith('ais-dev-') ||
         parsed.hostname.startsWith('ais-pre-')
       ) {
         return `${AUTHORIZED_BRIDGE_BASE}/${parsed.search}`;
@@ -437,23 +439,26 @@ export const UserProfileProvider: React.FC<{ children: React.ReactNode }> = ({ c
     idToken?: string | null;
     accessToken?: string | null;
   }> => {
-    try {
-      const res = await fetch(
-        `${AUTHORIZED_BRIDGE_BASE}/api/auth/desktop-session/poll?state=${encodeURIComponent(state)}`
-      );
-      if (!res.ok) return { status: 'pending' };
-      const data = await res.json();
-      if (data?.status === 'completed') {
-        return {
-          status: 'completed',
-          idToken: data.idToken || null,
-          accessToken: data.accessToken || null,
-        };
+    const origins = [AUTHORIZED_BRIDGE_BASE, FALLBACK_DEV_BRIDGE_BASE];
+    for (const origin of origins) {
+      try {
+        const res = await fetch(
+          `${origin}/api/auth/desktop-session/poll?state=${encodeURIComponent(state)}`
+        );
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data?.status === 'completed') {
+          return {
+            status: 'completed',
+            idToken: data.idToken || null,
+            accessToken: data.accessToken || null,
+          };
+        }
+      } catch {
+        // try next origin
       }
-      return { status: 'pending' };
-    } catch {
-      return { status: 'pending' };
     }
+    return { status: 'pending' };
   };
 
   const runDesktopLoopbackFlow = async (): Promise<boolean> => {

@@ -1543,7 +1543,7 @@ class NativeBridgeService {
       }
     }
     const preferredBaseUrl =
-      authBaseUrl || 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+      authBaseUrl || 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
     try {
       const res = await this.fetchWithTimeout(`${LOCAL_AGENT_URL}/api/auth/google/start`, {
         method: 'POST',
@@ -1800,7 +1800,7 @@ class NativeBridgeService {
     const isVirtualDesktopHost =
       typeof window !== 'undefined' &&
       window.location.hostname.toLowerCase() === 'app.pccontrol.local';
-    const cloudBase = 'https://ais-dev-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
+    const cloudBase = 'https://ais-pre-rhttoc5nxfhhjlswhbk4ld-678459138200.us-east1.run.app';
     const candidateUrls = isVirtualDesktopHost
       ? [`${cloudBase}/api/games/cover?${qs}`]
       : [`/api/games/cover?${qs}`, `${cloudBase}/api/games/cover?${qs}`];
